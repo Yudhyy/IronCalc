@@ -6,7 +6,7 @@ use std::io::{Cursor, Read, Write};
 use ironcalc::export::save_xlsx_to_writer;
 use ironcalc::import::{load_from_xlsx, load_from_xlsx_bytes};
 use ironcalc_base::cell::CellValue;
-use ironcalc_base::types::IterativeCalculation;
+use ironcalc_base::types::{Cell, FormulaValue, IterativeCalculation};
 use ironcalc_base::Model;
 
 fn round_trip(model: &Model) -> Model<'static> {
@@ -170,4 +170,27 @@ fn default_settings_are_not_written() {
         .read_to_string(&mut xml)
         .unwrap();
     assert!(xml.contains(r#"<calcPr fullCalcOnLoad="1"/>"#), "{xml}");
+}
+
+#[test]
+fn a_value_cached_in_a_loop_survives_saving_and_loading() {
+    // A1 is spread over B1 and C1 and adds them up again: any value is a fixed
+    // point. The value is only stored as the cached value of A1, as in Excel
+    // models that keep an input that way. Loading evaluates the workbook
+    // (`fullCalcOnLoad`), and the loop carries on from what the file holds.
+    let mut model = Model::new_empty("model", "en", "UTC", "en").unwrap();
+    model
+        .set_user_input(0, 1, 1, "=SUM(B1:C1)".to_string())
+        .unwrap();
+    model.set_user_input(0, 1, 2, "=A1/2".to_string()).unwrap();
+    model.set_user_input(0, 1, 3, "=A1/2".to_string()).unwrap();
+    model.set_iterative_calculation(true, 100, 0.001).unwrap();
+    let worksheet = model.workbook.worksheet_mut(0).unwrap();
+    match worksheet.sheet_data.cell_mut(1, 1) {
+        Some(Cell::CellFormula { v, .. }) => *v = FormulaValue::Number(100.0),
+        other => panic!("expected a formula in A1, got {other:?}"),
+    }
+    let loaded = round_trip(&model);
+    assert!((number(&loaded, "Sheet1!A1") - 100.0).abs() < 1e-9);
+    assert!((number(&loaded, "Sheet1!B1") - 50.0).abs() < 1e-9);
 }

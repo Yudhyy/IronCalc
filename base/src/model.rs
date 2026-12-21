@@ -4031,12 +4031,14 @@ impl<'a> Model<'a> {
     /// Sets the iterative calculation settings of the workbook and evaluates it again.
     ///
     /// With `enabled` set, the cells that take part in a circular reference are
-    /// recalculated until the largest change of any cell between two recalculations
-    /// is smaller than `maximum_change`, or `maximum_iterations` recalculations have
-    /// run, whichever happens first. A cell that has no value yet counts as zero
-    /// the first time it is read, and a cell that is being calculated contributes the
-    /// value it held after the previous recalculation. There is no error if the values
-    /// do not settle within the limit.
+    /// recalculated until the largest change of any cell that depends on them between
+    /// two recalculations is smaller than `maximum_change`, or `maximum_iterations`
+    /// recalculations have run, whichever happens first. A cell that is being
+    /// calculated contributes the value it held after the previous recalculation. As
+    /// in Excel, the first recalculation carries on from the values the cells hold
+    /// (cached in the file or left by the previous evaluation); a cell with no value
+    /// yet, or holding `#CIRC!`, counts as zero. There is no error if the values do
+    /// not settle within the limit.
     ///
     /// With `enabled` unset, a circular reference evaluates to `#CIRC!`.
     ///

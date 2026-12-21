@@ -5,7 +5,7 @@
 
 use crate::cell::CellValue;
 use crate::test::util::new_empty_model;
-use crate::types::IterativeCalculation;
+use crate::types::{Cell, FormulaValue, IterativeCalculation};
 use crate::Model;
 
 fn number(model: &Model, cell: &str) -> f64 {
@@ -27,6 +27,60 @@ fn assert_close(actual: f64, expected: f64) {
 
 fn iterations(model: &Model) -> u32 {
     model.evaluation.iterations_in_last_evaluation
+}
+
+/// Stores `value` as the value of the formula in `cell` of the first sheet, as
+/// if it had been cached in a file
+fn cache(model: &mut Model, cell: &str, value: f64) {
+    let reference = model.parse_reference(&format!("Sheet1!{cell}")).unwrap();
+    let worksheet = model.workbook.worksheet_mut(0).unwrap();
+    match worksheet
+        .sheet_data
+        .cell_mut(reference.row, reference.column)
+    {
+        Some(Cell::CellFormula { v, .. }) => *v = FormulaValue::Number(value),
+        other => panic!("expected a formula in {cell}, got {other:?}"),
+    }
+}
+
+// Where the iterations start
+
+#[test]
+fn a_loop_carries_on_from_a_value_cached_in_the_file() {
+    // A1 is spread over B1 and C1 and adds them up again: any value is a
+    // fixed point, and the one the cell holds is kept. Excel models do this to
+    // keep an input that is only stored in the loop.
+    let mut model = new_empty_model();
+    model._set("A1", "=SUM(B1:C1)");
+    model._set("B1", "=A1/2");
+    model._set("C1", "=A1/2");
+    cache(&mut model, "A1", 100.0);
+    model.set_iterative_calculation(true, 100, 0.001).unwrap();
+    assert_close(number(&model, "A1"), 100.0);
+    assert_close(number(&model, "B1"), 50.0);
+    assert_close(number(&model, "C1"), 50.0);
+}
+
+#[test]
+fn a_new_formula_in_a_loop_starts_from_zero() {
+    let mut model = new_empty_model();
+    model._set("A1", "=SUM(B1:C1)");
+    model._set("B1", "=A1/2");
+    model._set("C1", "=A1/2");
+    model.set_iterative_calculation(true, 100, 0.001).unwrap();
+    assert_close(number(&model, "A1"), 0.0);
+}
+
+#[test]
+fn a_circular_error_from_before_counts_as_zero() {
+    // Without iteration A1 holds #CIRC!. Turning iteration on starts it from
+    // zero, as Excel, where a circular cell without iteration shows 0.
+    let mut model = new_empty_model();
+    model._set("A1", "=A1+1");
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), "#CIRC!");
+    model.set_iterative_calculation(true, 5, 0.001).unwrap();
+    assert_close(number(&model, "A1"), 5.0);
 }
 
 // Values that are not numbers
@@ -170,7 +224,8 @@ fn settings_out_of_range_are_clamped_when_evaluating() {
         .iterative_calculation
         .maximum_iterations = u32::MAX;
     model.evaluate();
-    assert_close(number(&model, "A1"), 32767.0);
+    // It carries on from 1
+    assert_close(number(&model, "A1"), 32768.0);
 }
 
 // Array formulas
@@ -192,7 +247,7 @@ fn a_cse_array_in_a_loop_reads_its_own_cells() {
 }
 
 #[test]
-fn a_cse_array_in_a_loop_starts_from_zero() {
+fn a_cse_array_in_a_loop_starts_from_zero_then_from_its_own_values() {
     let mut model = new_empty_model();
     model
         .set_user_array_formula(0, 1, 1, 1, 2, "=B1:B2+1")
@@ -200,10 +255,12 @@ fn a_cse_array_in_a_loop_starts_from_zero() {
     model._set("B1", "=A2");
     model._set("B2", "10");
     model.set_iterative_calculation(true, 1, 0.001).unwrap();
-    // One iteration: B1 reads A2 as zero
+    // One iteration of a new array: B1 reads A2 as zero
     assert_close(number(&model, "B1"), 0.0);
-    model.set_iterative_calculation(true, 1, 0.001).unwrap();
-    assert_close(number(&model, "B1"), 0.0);
+    assert_close(number(&model, "A2"), 11.0);
+    // The next one reads the 11 that A2 holds
+    model.evaluate();
+    assert_close(number(&model, "B1"), 11.0);
 }
 
 #[test]

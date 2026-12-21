@@ -3,7 +3,21 @@
 //! With iterative calculation on, a circular reference is not an error: the
 //! workbook is evaluated again and again, and a formula that reads a cell that
 //! is still being evaluated, closing a loop, gets the value that cell held
-//! after the previous iteration. The first iteration starts from zero.
+//! after the previous iteration.
+//!
+//! ## Where the iterations start
+//!
+//! As in Excel, from the values the cells hold: the values cached in the file
+//! the workbook was loaded from, or the values of the previous evaluation. So
+//! a loop that does not settle carries on where it stopped (`=A1+1` grows by
+//! `maximum_iterations` with every evaluation), and a loop in which any value
+//! is a fixed point keeps the one it has. Excel models rely on the latter to
+//! keep an input that is stored nowhere but in the loop, such as an amount
+//! spread over months that adds the months up again.
+//!
+//! A cell with no value yet, a new formula, starts from zero. So does a cell
+//! holding the `#CIRC!` of an evaluation without iteration: Excel shows a
+//! circular cell as 0 when it does not iterate.
 //!
 //! Every iteration is a complete evaluation (`Model::evaluate_once`). The
 //! iterations stop when one closed no loop, so that nothing read a previous
@@ -48,6 +62,7 @@
 
 use crate::calc_result::CalcResult;
 use crate::evaluation::key;
+use crate::expressions::token::Error;
 use crate::expressions::types::CellReferenceIndex;
 use crate::model::Model;
 use crate::types::{Cell, FormulaValue, IterativeCalculation};
@@ -61,7 +76,6 @@ impl Model<'_> {
         let maximum_iterations = settings
             .maximum_iterations
             .clamp(1, IterativeCalculation::MAXIMUM_ITERATIONS);
-        self.forget_formula_values();
         self.evaluation.iterating = true;
         let mut restarts = 0;
         let mut iterations = 0;
@@ -89,10 +103,11 @@ impl Model<'_> {
     }
 
     /// A read closed a loop at `cell_reference`, which is still being
-    /// evaluated. It gets the value the cell held after the previous iteration.
+    /// evaluated. It gets the value the cell held after the previous iteration,
+    /// or before the first one.
     pub(crate) fn close_loop(&mut self, cell_reference: CellReferenceIndex) -> CalcResult {
         self.taint_stack();
-        if self.is_unevaluated(cell_reference) {
+        if self.has_no_value(cell_reference) {
             return CalcResult::Number(0.0);
         }
         self.stored_value(cell_reference)
@@ -100,15 +115,16 @@ impl Model<'_> {
 
     /// A read of a cell of a CSE array whose anchor is still being evaluated
     /// closed a loop. It gets the value the cell held after the previous
-    /// iteration. In the first iteration that is zero: the anchor has no value
-    /// yet and whatever the cell holds is left over from before.
+    /// iteration, or before the first one. If the anchor has no value, the
+    /// array is new and whatever the cell holds is left over from before it:
+    /// that counts as zero.
     pub(crate) fn close_loop_at_spill_cell(
         &mut self,
         cell_reference: CellReferenceIndex,
         anchor_reference: CellReferenceIndex,
     ) -> CalcResult {
         self.taint_stack();
-        if self.is_unevaluated(anchor_reference) {
+        if self.has_no_value(anchor_reference) {
             return CalcResult::Number(0.0);
         }
         self.stored_value(cell_reference)
@@ -167,45 +183,29 @@ impl Model<'_> {
         }
     }
 
-    fn is_unevaluated(&self, cell_reference: CellReferenceIndex) -> bool {
+    /// Whether a formula has no value to carry on from: it has never been
+    /// evaluated, or it holds the `#CIRC!` of an evaluation without iteration.
+    fn has_no_value(&self, cell_reference: CellReferenceIndex) -> bool {
         matches!(
             self.fetch_cell(cell_reference).as_deref(),
             Some(
                 Cell::CellFormula {
-                    v: FormulaValue::Unevaluated,
+                    v: FormulaValue::Unevaluated
+                        | FormulaValue::Error {
+                            ei: Error::CIRC,
+                            ..
+                        },
                     ..
                 } | Cell::ArrayFormula {
-                    v: FormulaValue::Unevaluated,
+                    v: FormulaValue::Unevaluated
+                        | FormulaValue::Error {
+                            ei: Error::CIRC,
+                            ..
+                        },
                     ..
                 }
             )
         )
-    }
-
-    /// Clears the values of all formulas, so that an iterative calculation
-    /// always starts from zero, whatever the workbook held before. A sheet
-    /// without formulas is skipped.
-    fn forget_formula_values(&mut self) {
-        for worksheet in &mut self.workbook.worksheets {
-            if worksheet.shared_formulas.is_empty() {
-                continue;
-            }
-            let formulas: Vec<(i32, i32)> = worksheet
-                .sheet_data
-                .cells()
-                .filter(|(_, _, cell)| {
-                    matches!(**cell, Cell::CellFormula { .. } | Cell::ArrayFormula { .. })
-                })
-                .map(|(row, column, _)| (row, column))
-                .collect();
-            for (row, column) in formulas {
-                if let Some(Cell::CellFormula { v, .. } | Cell::ArrayFormula { v, .. }) =
-                    worksheet.sheet_data.cell_mut(row, column)
-                {
-                    *v = FormulaValue::Unevaluated;
-                }
-            }
-        }
     }
 }
 

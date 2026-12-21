@@ -107,9 +107,9 @@ For instance, in the cell `A1` the formula `=A1*2` is a circular dependency.
 
 Other spreadsheet engines use circular dependencies to do "loop computations", run "sensitivity analysis" or "goal seek".
 
-IronCalc can do this if you turn on iterative calculation in the workbook settings, as Excel does with "Enable iterative calculation". The workbook is then recalculated again and again, and a formula that closes a loop reads the value the cell had after the previous recalculation, whatever it is: a number, a boolean, a text or an error. The first recalculation starts from zero. It stops when the cells that depend on a loop change by less than the maximum change, or when the maximum number of iterations is reached. A boolean, a text or an error that is still changing means the loop has not settled. If the values have not settled by then, the last values are kept and there is no error.
+IronCalc can do this if you turn on iterative calculation in the workbook settings, as Excel does with "Enable iterative calculation". The workbook is then recalculated again and again, and a formula that closes a loop reads the value the cell had after the previous recalculation, whatever it is: a number, a boolean, a text or an error. It stops when the cells that depend on a loop change by less than the maximum change, or when the maximum number of iterations is reached. A boolean, a text or an error that is still changing means the loop has not settled. If the values have not settled by then, the last values are kept and there is no error.
 
-Every recalculation starts again from zero, so the same workbook always gives the same values. In Excel each recalculation carries on from the values of the previous one.
+As in Excel, every recalculation carries on from the values the cells hold: the values saved in the file, or those of the previous recalculation. A loop that never settles carries on where it stopped, so `=A1+1` grows with every recalculation, and a loop in which any value works keeps the one it has. A new formula, or a cell that showed `#CIRC!` while iteration was off, starts from zero.
 
 A dynamic array that spills into its own loop is still `#CIRC!`.
 

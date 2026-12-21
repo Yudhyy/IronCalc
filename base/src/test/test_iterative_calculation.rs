@@ -119,23 +119,38 @@ fn cycle_across_sheets() {
 }
 
 #[test]
-fn growing_reference_stops_at_the_maximum_iterations() {
+fn growing_reference_runs_the_maximum_iterations_on_every_evaluation() {
     let mut model = new_empty_model();
     model._set("A1", "=A1+1");
     model.set_iterative_calculation(true, 100, 1e-9).unwrap();
     assert_close(number(&model, "A1"), 100.0);
+    // As in Excel, the next evaluation carries on from 100
     model.set_iterative_calculation(true, 7, 1e-9).unwrap();
-    assert_close(number(&model, "A1"), 7.0);
+    assert_close(number(&model, "A1"), 107.0);
 }
 
 #[test]
-fn evaluating_again_gives_the_same_values() {
+fn evaluating_again_carries_on_from_the_values_the_cells_hold() {
     let mut model = new_empty_model();
     model._set("A1", "=A1+1");
     model.set_iterative_calculation(true, 12, 1e-9).unwrap();
-    model.evaluate();
-    model.evaluate();
     assert_close(number(&model, "A1"), 12.0);
+    model.evaluate();
+    assert_close(number(&model, "A1"), 24.0);
+    model.evaluate();
+    assert_close(number(&model, "A1"), 36.0);
+}
+
+#[test]
+fn a_settled_loop_stays_settled_when_evaluated_again() {
+    let mut model = new_empty_model();
+    model._set("A1", "=B1/2+10");
+    model._set("B1", "=A1+5");
+    model.set_iterative_calculation(true, 100, 1e-9).unwrap();
+    model.evaluate();
+    model.evaluate();
+    assert_close(number(&model, "A1"), 25.0);
+    assert_close(number(&model, "B1"), 30.0);
 }
 
 #[test]
