@@ -39,6 +39,12 @@
 //!
 //! A dynamic array that spills into its own loop is still `#CIRC!`: its spill
 //! area can change shape from one iteration to the next.
+//!
+//! When a pass is abandoned for a restart (dynamic arrays only), what it stored
+//! stays. A cell that the abandoned pass evaluated untainted and the next pass
+//! taints has the value of this iteration put aside as its value before it, so
+//! its change is measured as smaller than it is. The values are right, but the
+//! iterations can stop early.
 
 use crate::calc_result::CalcResult;
 use crate::evaluation::key;
@@ -70,6 +76,7 @@ impl Model<'_> {
                 break;
             }
             let change = self.largest_change();
+            // An exact fixed point has settled, even with a maximum change of 0
             if change == 0.0 || change < settings.maximum_change {
                 break;
             }
@@ -142,7 +149,14 @@ impl Model<'_> {
                 let after = self.formula_value(CellReferenceIndex { sheet, row, column });
                 change_between(before, &after)
             })
-            .fold(0.0, f64::max)
+            // `f64::max` would drop a NaN: it is no reason to stop
+            .fold(0.0, |largest, change| {
+                if change.is_nan() {
+                    f64::INFINITY
+                } else {
+                    largest.max(change)
+                }
+            })
     }
 
     /// The value stored in a formula cell, `Unevaluated` for any other cell.

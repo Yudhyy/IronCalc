@@ -190,7 +190,9 @@ fn settled_values_do_not_depend_on_the_order_of_entry() {
     for (cell, formula) in formulas.iter().rev() {
         backward._set(cell, formula);
     }
-    backward.set_iterative_calculation(true, 200, 1e-12).unwrap();
+    backward
+        .set_iterative_calculation(true, 200, 1e-12)
+        .unwrap();
     for (cell, _) in formulas {
         assert_close(number(&forward, cell), number(&backward, cell));
     }
