@@ -35,6 +35,7 @@ use ironcalc_base::{
         utils::number_to_column,
     },
     types::{ArrayKind, Cell, FormulaValue, Link, SpillValue, Worksheet},
+    {data_table_inputs, DataTableInput},
 };
 
 use crate::export::auto_filter::get_auto_filter_xml;
@@ -217,6 +218,55 @@ fn get_array_formula_attribute(
     escape_xml(formula).to_string()
 }
 
+/// The `<f>` of the anchor of an array whose formula, as an array formula,
+/// is `formula`. A data table, `TABLE(r1,r2)`, is written the way Excel writes
+/// it: `<f t="dataTable" ref="H60:L64" dt2D="1" dtr="0" r1="E23" r2="E67"/>`.
+fn array_formula_element(
+    node: &Node,
+    formula: &str,
+    range: &str,
+    kind: &ArrayKind,
+    row: i32,
+    column: i32,
+) -> String {
+    // A data table is a CSE array. TABLE anywhere else is an error, not a table.
+    let inputs = match kind {
+        ArrayKind::Cse => data_table_inputs(node, row, column),
+        ArrayKind::Dynamic => None,
+    };
+    match inputs {
+        Some((row_input, column_input)) => {
+            let (two_dimensional, is_row, first, second) = match (row_input, column_input) {
+                (row_input, DataTableInput::Missing) => (false, true, row_input, None),
+                (DataTableInput::Missing, column_input) => (false, false, column_input, None),
+                (row_input, column_input) => (true, false, row_input, Some(column_input)),
+            };
+            let dt2d = i32::from(two_dimensional);
+            let dtr = i32::from(is_row);
+            let mut element =
+                format!(r#"<f t="dataTable" ref="{range}" dt2D="{dt2d}" dtr="{dtr}""#);
+            element.push_str(&data_table_input_attributes(&first, "1"));
+            if let Some(second) = second {
+                element.push_str(&data_table_input_attributes(&second, "2"));
+            }
+            element.push_str("/>");
+            element
+        }
+        None => format!(r#"<f t="array" ref="{range}">{formula}</f>"#),
+    }
+}
+
+/// ` r1="E23"`, or ` del1="1"` for an input cell that was deleted.
+fn data_table_input_attributes(input: &DataTableInput, n: &str) -> String {
+    match input {
+        DataTableInput::Cell { row, column } => match number_to_column(*column) {
+            Some(column) => format!(r#" r{n}="{column}{row}""#),
+            None => format!(r#" del{n}="1""#),
+        },
+        DataTableInput::Deleted | DataTableInput::Missing => format!(r#" del{n}="1""#),
+    }
+}
+
 // IronCalc does not know the size of the window the file will be opened in.
 // A selected cell further than this from the top left corner is scrolled into
 // view (it becomes the top left cell) when exporting.
@@ -376,14 +426,20 @@ pub(crate) fn get_worksheet_xml(
                         Some(range) => range,
                         None => continue,
                     };
+                    let formula = array_formula_element(
+                        &node.0,
+                        &formula,
+                        &range,
+                        kind,
+                        row_index,
+                        column_index,
+                    );
                     let cm = if matches!(kind, ArrayKind::Dynamic) {
                         r#" cm="1""#
                     } else {
                         ""
                     };
-                    row_data_str.push(format!(
-                        r#"<c r="{cell_name}"{style}{cm}><f t="array" ref="{range}">{formula}</f></c>"#
-                    ));
+                    row_data_str.push(format!(r#"<c r="{cell_name}"{style}{cm}>{formula}</c>"#));
                 }
                 Cell::CellFormula {
                     f,
@@ -515,6 +571,14 @@ pub(crate) fn get_worksheet_xml(
                         Some(range) => range,
                         None => continue,
                     };
+                    let formula = array_formula_element(
+                        &node.0,
+                        &formula,
+                        &range,
+                        kind,
+                        row_index,
+                        column_index,
+                    );
                     let b = i32::from(*v);
                     let cm = if matches!(kind, ArrayKind::Dynamic) {
                         r#" cm="1""#
@@ -522,7 +586,7 @@ pub(crate) fn get_worksheet_xml(
                         ""
                     };
                     row_data_str.push(format!(
-                        r#"<c r="{cell_name}"{style} t="b"{cm}><f t="array" ref="{range}">{formula}</f><v>{b}</v></c>"#
+                        r#"<c r="{cell_name}"{style} t="b"{cm}>{formula}<v>{b}</v></c>"#
                     ));
                 }
                 Cell::ArrayFormula {
@@ -555,13 +619,21 @@ pub(crate) fn get_worksheet_xml(
                         Some(range) => range,
                         None => continue,
                     };
+                    let formula = array_formula_element(
+                        &node.0,
+                        &formula,
+                        &range,
+                        kind,
+                        row_index,
+                        column_index,
+                    );
                     let cm = if matches!(kind, ArrayKind::Dynamic) {
                         r#" cm="1""#
                     } else {
                         ""
                     };
                     row_data_str.push(format!(
-                        r#"<c r="{cell_name}"{style}{cm}><f t="array" ref="{range}">{formula}</f><v>{v}</v></c>"#
+                        r#"<c r="{cell_name}"{style}{cm}>{formula}<v>{v}</v></c>"#
                     ));
                 }
                 Cell::ArrayFormula {
@@ -594,6 +666,14 @@ pub(crate) fn get_worksheet_xml(
                         Some(range) => range,
                         None => continue,
                     };
+                    let formula = array_formula_element(
+                        &node.0,
+                        &formula,
+                        &range,
+                        kind,
+                        row_index,
+                        column_index,
+                    );
                     let escaped_v = escape_xml(v);
                     let cm = if matches!(kind, ArrayKind::Dynamic) {
                         r#" cm="1""#
@@ -601,7 +681,7 @@ pub(crate) fn get_worksheet_xml(
                         ""
                     };
                     row_data_str.push(format!(
-                        r#"<c r="{cell_name}"{style} t="str"{cm}><f t="array" ref="{range}">{formula}</f><v>{escaped_v}</v></c>"#
+                        r#"<c r="{cell_name}"{style} t="str"{cm}>{formula}<v>{escaped_v}</v></c>"#
                     ));
                 }
                 Cell::ArrayFormula {
@@ -634,6 +714,14 @@ pub(crate) fn get_worksheet_xml(
                         Some(range) => range,
                         None => continue,
                     };
+                    let formula = array_formula_element(
+                        &node.0,
+                        &formula,
+                        &range,
+                        kind,
+                        row_index,
+                        column_index,
+                    );
                     let cm = if matches!(kind, ArrayKind::Dynamic) {
                         r#" cm="1""#
                     } else {
@@ -641,7 +729,7 @@ pub(crate) fn get_worksheet_xml(
                     };
                     let (t, v) = get_formula_error_parts(ei);
                     row_data_str.push(format!(
-                        r#"<c r="{cell_name}"{style}{t}{cm}><f t="array" ref="{range}">{formula}</f>{v}</c>"#
+                        r#"<c r="{cell_name}"{style}{t}{cm}>{formula}{v}</c>"#
                     ));
                 }
             }

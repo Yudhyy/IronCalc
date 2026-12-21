@@ -1629,6 +1629,8 @@ impl<'a> Model<'a> {
         if self.spill_contradicts_a_read(anchor, &writes, &clears) {
             return Ok(None);
         }
+        // Worked out for a data table: what the spill changes is put back after.
+        self.put_aside_for_what_if(writes.iter().chain(&clears));
 
         let worksheet = self.workbook.worksheet_mut(sheet)?;
         for r in row..row + height {
@@ -1674,6 +1676,7 @@ impl<'a> Model<'a> {
         if self.spill_contradicts_a_read(anchor, &[], &clears) {
             return Ok(false);
         }
+        self.put_aside_for_what_if(clears.iter());
         let worksheet = self.workbook.worksheet_mut(anchor.sheet)?;
         for (_, r, c) in clears {
             worksheet.cell_clear_contents(r, c)?;

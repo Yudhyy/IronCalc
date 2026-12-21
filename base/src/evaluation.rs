@@ -44,6 +44,7 @@ use std::sync::Arc;
 
 use crate::calc_result::CalcResult;
 use crate::constants::{LAST_COLUMN, LAST_ROW};
+use crate::data_table::{DataTable, WhatIf};
 use crate::expressions::token::Error;
 use crate::expressions::types::CellReferenceIndex;
 use crate::model::Model;
@@ -443,6 +444,14 @@ pub(crate) struct Evaluation {
     /// Number of iterations the last `evaluate()` ran, 1 when not iterating.
     /// For tests and tuning.
     pub(crate) iterations_in_last_evaluation: u32,
+    /// The data tables of the workbook while the passes run, to note whether
+    /// a formula reads them. Empty otherwise. See `data_table.rs`.
+    pub(crate) data_tables: Vec<DataTable>,
+    /// Set when a formula read a cell of a data table in the passes.
+    pub(crate) data_table_read: bool,
+    /// While the cases of a data table are worked out, the cells they changed,
+    /// as they were before.
+    pub(crate) what_if: Option<WhatIf>,
 }
 
 /// How deep the recursion may go when nobody has said otherwise, in formulas
@@ -499,6 +508,9 @@ impl Default for Evaluation {
             tainted: HashSet::default(),
             before_iteration: HashMap::default(),
             iterations_in_last_evaluation: 0,
+            data_tables: Vec::new(),
+            data_table_read: false,
+            what_if: None,
         }
     }
 }
@@ -536,7 +548,24 @@ impl<'a> Model<'a> {
     ///
     /// A circular reference evaluates to `#CIRC!`, unless iterative calculation is
     /// enabled in the workbook settings, see [`Model::set_iterative_calculation`].
+    ///
+    /// The data tables are worked out after the formulas, see `data_table.rs`.
     pub fn evaluate(&mut self) {
+        let tables = self.data_tables();
+        self.evaluation.data_table_read = false;
+        self.evaluation.data_tables = tables;
+        self.evaluate_formulas();
+        let tables = std::mem::take(&mut self.evaluation.data_tables);
+        // A formula that read a table that changed is evaluated again, with
+        // the table giving its new values.
+        if self.evaluate_data_tables(&tables) && self.evaluation.data_table_read {
+            self.evaluate_formulas();
+        }
+        self.evaluate_conditional_formatting();
+    }
+
+    /// Evaluates every formula, iterating if the workbook says so.
+    fn evaluate_formulas(&mut self) {
         let settings = self.workbook.settings.iterative_calculation.clone();
         if settings.enabled {
             self.evaluate_iteratively(&settings);
@@ -544,7 +573,6 @@ impl<'a> Model<'a> {
             self.evaluate_once();
             self.evaluation.iterations_in_last_evaluation = 1;
         }
-        self.evaluate_conditional_formatting();
     }
 
     /// Runs passes until one completes without a restart. `RestartLog` learns
@@ -799,6 +827,10 @@ impl<'a> Model<'a> {
             // on record: a read that was not made is nobody's dependency.
             return CalcResult::EmptyCell;
         }
+        // A formula reading a data table must see what it is worked out to.
+        if !self.evaluation.data_tables.is_empty() && !self.evaluation.stack.is_empty() {
+            self.note_data_table_read(cell_reference);
+        }
         // The cell is looked at, not cloned: what is needed of it is copied
         // out, and the sheet is free again before anything else is evaluated.
         enum Found {
@@ -924,6 +956,9 @@ impl<'a> Model<'a> {
                 return self.stored_value(cell_reference);
             }
             None => {}
+        }
+        if self.evaluation.what_if.is_some() {
+            self.put_formula_aside(cell_reference, cell);
         }
         self.evaluation.cells.insert(key, CellState::Evaluating);
         // Everything above this length is this cell and what it needs.
@@ -1176,7 +1211,10 @@ impl<'a> Model<'a> {
     /// taken away: an area that is too large only makes a walk visit cells
     /// that are empty. Outside a pass it is found every time.
     pub(crate) fn used_area(&mut self, sheet: u32) -> Result<(i32, i32), String> {
-        if self.evaluation.in_pass {
+        // Kept for a pass, and for the cases of a data table, which keep it up
+        // to date as they write the inputs (`data_table.rs`).
+        let kept = self.evaluation.in_pass || self.evaluation.what_if.is_some();
+        if kept {
             if let Some(&area) = self.evaluation.used_areas.get(&sheet) {
                 return Ok(area);
             }
@@ -1187,7 +1225,7 @@ impl<'a> Model<'a> {
             .map_err(|_| format!("Invalid worksheet index: '{sheet}'"))?
             .dimension();
         let area = (dimension.max_row, dimension.max_column);
-        if self.evaluation.in_pass {
+        if kept {
             self.evaluation.used_areas.insert(sheet, area);
         }
         Ok(area)

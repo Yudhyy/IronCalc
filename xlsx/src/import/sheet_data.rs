@@ -101,9 +101,58 @@ struct FormulaXml {
     shared_index: Option<String>,
     /// The `ca` attribute is "1": calculate always.
     calculate_always: bool,
+    /// The attributes of a data table: `dt2D`, `dtr`, `r1`, `r2`, `del1` and
+    /// `del2`. See [`data_table_formula`].
+    data_table: DataTableXml,
     /// None if the element has no text at all.
     text: Option<String>,
     has_elements: bool,
+}
+
+/// The attributes of the `<f>` of a data table.
+#[derive(Default)]
+struct DataTableXml {
+    /// `dt2D`: the table has two inputs.
+    two_dimensional: bool,
+    /// `dtr`: the input of a one-input table takes the values of the row
+    /// above the table (otherwise those of the column to its left).
+    row: bool,
+    /// `r1`: the first input cell.
+    r1: Option<String>,
+    /// `r2`: the second input cell of a two-input table.
+    r2: Option<String>,
+    /// `del1`: the first input cell was deleted.
+    deleted1: bool,
+    /// `del2`: the second input cell was deleted.
+    deleted2: bool,
+}
+
+/// The formula IronCalc keeps a data table as, the one Excel shows:
+/// `TABLE(row_input, column_input)`, with no input on one side for a
+/// one-input table. `r1` is the row input of a two-input table.
+fn data_table_formula(table: &DataTableXml) -> Result<String, XlsxError> {
+    let input = |reference: &Option<String>, deleted: bool| {
+        if deleted {
+            return Ok("#REF!".to_string());
+        }
+        reference
+            .clone()
+            .ok_or_else(|| XlsxError::Xml("A data table is missing an input cell".to_string()))
+    };
+    let r1 = input(&table.r1, table.deleted1)?;
+    if table.two_dimensional {
+        let r2 = input(&table.r2, table.deleted2)?;
+        Ok(format!("TABLE({r1},{r2})"))
+    } else if table.row {
+        Ok(format!("TABLE({r1},)"))
+    } else {
+        Ok(format!("TABLE(,{r1})"))
+    }
+}
+
+/// A boolean attribute: "1" or "true".
+fn is_true(value: &str) -> bool {
+    value == "1" || value == "true"
 }
 
 /// A `<c>` element while its children are being read.
@@ -270,6 +319,12 @@ impl SheetDataReader<'_, '_> {
                             "ref" => formula.reference = Some(value.into_owned()),
                             "si" => formula.shared_index = Some(value.into_owned()),
                             "ca" => formula.calculate_always = &*value == "1",
+                            "dt2D" => formula.data_table.two_dimensional = is_true(&value),
+                            "dtr" => formula.data_table.row = is_true(&value),
+                            "r1" => formula.data_table.r1 = Some(value.into_owned()),
+                            "r2" => formula.data_table.r2 = Some(value.into_owned()),
+                            "del1" => formula.data_table.deleted1 = is_true(&value),
+                            "del2" => formula.data_table.deleted2 = is_true(&value),
                             _ => {}
                         }
                     }
@@ -594,10 +649,15 @@ impl SheetDataReader<'_, '_> {
                         }
                     }
                 }
-                "dataTable" => {
-                    return Err(XlsxError::NotImplemented("data table formulas".to_string()));
-                }
-                "array" => {
+                // A data table is kept as a CSE array, `TABLE(r1,r2)`: its cells
+                // hold the values Excel worked out (see `data_table.rs` in the base).
+                "array" | "dataTable" => {
+                    let is_data_table = formula_type == "dataTable";
+                    let formula_text = if is_data_table {
+                        data_table_formula(&formula.data_table)?
+                    } else {
+                        formula_text
+                    };
                     let range = match formula.reference {
                         Some(r) => r,
                         None => {
@@ -624,7 +684,7 @@ impl SheetDataReader<'_, '_> {
                             self.array_cell.insert((r, c), (r_index, column_index));
                         }
                     }
-                    if cell.is_dynamic_array {
+                    if cell.is_dynamic_array && !is_data_table {
                         array_kind =
                             CellArrayKind::DynamicArray(column2 - column1 + 1, row2 - row1 + 1);
                     } else {

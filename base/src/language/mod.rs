@@ -89,6 +89,7 @@ pub struct Functions {
     pub lookup: String,
     pub r#match: String,
     pub offset: String,
+    pub table: String,
     pub row: String,
     pub rows: String,
     pub vlookup: String,

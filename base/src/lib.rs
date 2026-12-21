@@ -55,6 +55,7 @@ mod cast;
 mod conditional_formatting;
 mod constants;
 mod cut_paste;
+mod data_table;
 mod evaluation;
 mod functions;
 mod implicit_intersection;
@@ -76,6 +77,7 @@ mod test;
 #[cfg(any(test, feature = "mock_time"))]
 pub mod mock_time;
 
+pub use data_table::{data_table_inputs, DataTableInput};
 pub use locale::get_supported_locales;
 pub use merged_cells::MergeStructure;
 pub use model::get_milliseconds_since_epoch;

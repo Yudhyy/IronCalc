@@ -176,6 +176,8 @@ pub enum Function {
     Rows,
     Sort,
     Sortby,
+    // The formula of a data table (What-If Analysis), see `data_table.rs`
+    Table,
     Unique,
     Vlookup,
     Vstack,
@@ -725,6 +727,7 @@ impl_function_lookup! {
     lookup    => Lookup,
     r#match   => Match,
     offset    => Offset,
+    table     => Table,
     row       => Row,
     rows      => Rows,
     sort      => Sort,
@@ -1256,6 +1259,7 @@ impl Function {
             Function::Lookup => functions.lookup.clone(),
             Function::Match => functions.r#match.clone(),
             Function::Offset => functions.offset.clone(),
+            Function::Table => functions.table.clone(),
             Function::Row => functions.row.clone(),
             Function::Rows => functions.rows.clone(),
             Function::Sort => functions.sort.clone(),
@@ -1620,7 +1624,7 @@ impl Function {
         }
     }
 
-    pub fn into_iter() -> IntoIter<Function, 498> {
+    pub fn into_iter() -> IntoIter<Function, 499> {
         [
             Function::And,
             Function::False,
@@ -1725,6 +1729,7 @@ impl Function {
             Function::Lookup,
             Function::Match,
             Function::Offset,
+            Function::Table,
             Function::Row,
             Function::Rows,
             Function::Sort,
@@ -2390,6 +2395,7 @@ impl<'a> Model<'a> {
             Function::Lookup => self.fn_lookup(args, cell),
             Function::Match => self.fn_match(args, cell),
             Function::Offset => self.fn_offset(args, cell),
+            Function::Table => self.fn_table(args, cell),
             Function::Row => self.fn_row(args, cell),
             Function::Rows => self.fn_rows(args, cell),
             Function::Filter => self.fn_filter(args, cell),

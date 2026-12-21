@@ -71,19 +71,35 @@ impl Model<'_> {
     /// Evaluates the workbook again and again until the cells that depend on a
     /// loop settle. See the module documentation.
     pub(crate) fn evaluate_iteratively(&mut self, settings: &IterativeCalculation) {
+        let mut restarts = 0;
+        let iterations = self.iterate(settings, |model| {
+            model.evaluate_once();
+            restarts += model.evaluation.restarts_in_last_evaluation;
+        });
+        self.evaluation.restarts_in_last_evaluation = restarts;
+        self.evaluation.iterations_in_last_evaluation = iterations;
+    }
+
+    /// Runs `iteration`, an evaluation of the workbook or of a part of it,
+    /// again and again until the cells that depend on a loop settle, as the
+    /// settings say. Returns the number of iterations. The cases of a data
+    /// table iterate this way too (`data_table.rs`).
+    pub(crate) fn iterate(
+        &mut self,
+        settings: &IterativeCalculation,
+        mut iteration: impl FnMut(&mut Self),
+    ) -> u32 {
         // The settings are public: whatever they hold, run at least once and
         // never more than the largest number of iterations allowed.
         let maximum_iterations = settings
             .maximum_iterations
             .clamp(1, IterativeCalculation::MAXIMUM_ITERATIONS);
         self.evaluation.iterating = true;
-        let mut restarts = 0;
         let mut iterations = 0;
         while iterations < maximum_iterations {
             iterations += 1;
             self.evaluation.before_iteration.clear();
-            self.evaluate_once();
-            restarts += self.evaluation.restarts_in_last_evaluation;
+            iteration(self);
             // No read closed a loop, so nothing read a previous value: the
             // values are final.
             if self.evaluation.before_iteration.is_empty() {
@@ -98,8 +114,7 @@ impl Model<'_> {
         self.evaluation.iterating = false;
         self.evaluation.tainted.clear();
         self.evaluation.before_iteration.clear();
-        self.evaluation.restarts_in_last_evaluation = restarts;
-        self.evaluation.iterations_in_last_evaluation = iterations;
+        iterations
     }
 
     /// A read closed a loop at `cell_reference`, which is still being

@@ -814,6 +814,17 @@ fn args_signature_offset(arg_count: usize) -> Vec<Signature> {
     }
 }
 
+/// TABLE(row_input, column_input): two references to the cells a data table
+/// substitutes its values into. They are never intersected: the function
+/// needs the cells, not what they hold.
+fn args_signature_table(arg_count: usize) -> Vec<Signature> {
+    if arg_count == 2 {
+        vec![Signature::Vector, Signature::Vector]
+    } else {
+        vec![Signature::Error; arg_count]
+    }
+}
+
 fn args_signature_row(arg_count: usize) -> Vec<Signature> {
     if arg_count == 0 {
         vec![]
@@ -1229,6 +1240,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Lookup => args_signature_lookup(arg_count),
         Function::Match => args_signature_match(arg_count),
         Function::Offset => args_signature_offset(arg_count),
+        Function::Table => args_signature_table(arg_count),
         Function::Row => args_signature_row(arg_count),
         Function::Rows => args_signature_one_vector(arg_count),
         Function::Vlookup => args_signature_hlookup(arg_count),
@@ -1889,6 +1901,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Lookup => not_implemented(args),
         Function::Match => not_implemented(args),
         Function::Offset => static_analysis_offset(args),
+        Function::Table => StaticResult::Unknown,
         Function::Row => static_analysis_row_column(args, true),
         Function::Rows => not_implemented(args),
         Function::Vlookup => not_implemented(args),
