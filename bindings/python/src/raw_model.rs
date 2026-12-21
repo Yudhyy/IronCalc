@@ -80,6 +80,30 @@ impl PyModel {
             .map_err(to_py_err)
     }
 
+    /// Makes a data table (What-If Analysis) over the selection, as Excel's Data
+    /// Table dialog does. Its first row and first column hold what the table
+    /// works out, the rest gets the results: the array formula
+    /// TABLE(row_input, column_input). An input is a cell of the same sheet,
+    /// like "B3", outside the results; at least one is needed.
+    /// Nothing is evaluated: call `evaluate`.
+    #[pyo3(signature = (sheet, start_row, start_column, end_row, end_column, row_input=None, column_input=None))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_data_table(
+        &mut self,
+        sheet: u32,
+        start_row: i32,
+        start_column: i32,
+        end_row: i32,
+        end_column: i32,
+        row_input: Option<&str>,
+        column_input: Option<&str>,
+    ) -> PyResult<()> {
+        let selection = area(sheet, start_row, start_column, end_row, end_column);
+        self.model
+            .set_data_table(&selection, row_input, column_input)
+            .map_err(to_py_err)
+    }
+
     /// Sets a string value in a cell without input parsing
     pub fn update_cell_with_text(
         &mut self,

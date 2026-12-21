@@ -3,23 +3,36 @@
 //! Data tables (What-If Analysis): a CSE array whose formula is
 //! `TABLE(row_input, column_input)`. See `data_table.rs`.
 
+use crate::expressions::types::Area;
 use crate::test::util::new_empty_model;
 use crate::Model;
 
-/// Puts a data table over `area` (like "C4:D6") with the given TABLE formula.
-fn set_table(model: &mut Model, area: &str, formula: &str) {
-    let (first, last) = area.split_once(':').unwrap();
+fn area(model: &Model, range: &str) -> Area {
+    let (first, last) = range.split_once(':').unwrap();
     let first = model._parse_reference(first);
     let last = model._parse_reference(last);
+    Area {
+        sheet: first.sheet,
+        row: first.row,
+        column: first.column,
+        width: last.column - first.column + 1,
+        height: last.row - first.row + 1,
+    }
+}
+
+/// Puts the TABLE formula over the area of the results (like "C4:D6"), the
+/// way a table read from an xlsx file is. TABLE cannot be typed: the API that
+/// makes a table is `set_data_table`, tested at the end.
+fn set_table(model: &mut Model, results: &str, formula: &str) {
+    let Area {
+        sheet,
+        row,
+        column,
+        width,
+        height,
+    } = area(model, results);
     model
-        .set_user_array_formula(
-            first.sheet,
-            first.row,
-            first.column,
-            last.column - first.column + 1,
-            last.row - first.row + 1,
-            formula,
-        )
+        .set_array_formula(sheet, row, column, width, height, formula)
         .unwrap();
 }
 
@@ -263,10 +276,45 @@ fn table_with_no_room_for_its_values() {
 }
 
 #[test]
-fn table_outside_an_array_formula() {
+fn table_cannot_be_typed() {
+    // As in Excel: "That function isn't valid." The cell keeps what it had.
     let mut model = new_empty_model();
     model._set("B1", "1");
-    model._set("C3", "=TABLE(,B1)");
+    model._set("C3", "7");
+    for formula in [
+        "=TABLE(,B1)",
+        "=table(B1,)",
+        "=1+TABLE(B1,B2)",
+        "=TABLE(,B1",
+        // also where it would not be evaluated
+        "=IF(FALSE,TABLE(,B1),1)",
+    ] {
+        assert_eq!(
+            model.set_user_input(0, 3, 3, formula.to_string()),
+            Err("That function isn't valid.".to_string())
+        );
+        assert_eq!(
+            model.set_user_array_formula(0, 4, 3, 2, 2, formula),
+            Err("That function isn't valid.".to_string())
+        );
+    }
+    // The word alone is fine
+    model._set("D1", "=\"my table\"&B1");
+    model._set("D2", "TABLE(,B1)");
+    model.evaluate();
+    assert_eq!(model._get_text("C3"), "7");
+    assert_eq!(model._get_text("C4"), "");
+    assert_eq!(texts(&model, &["D1", "D2"]), ["my table1", "TABLE(,B1)"]);
+}
+
+#[test]
+fn table_inside_a_formula_is_an_error() {
+    // As a formula read from a file: it cannot be typed
+    let mut model = new_empty_model();
+    model._set("B1", "1");
+    model
+        .update_cell_with_formula(0, 3, 3, "=1+TABLE(,B1)".to_string())
+        .unwrap();
     model.evaluate();
     assert_eq!(model._get_text("C3"), "#VALUE!");
 }
@@ -313,4 +361,124 @@ fn input_beyond_the_used_area_read_by_a_whole_column() {
     model.evaluate();
     assert_eq!(texts(&model, &["C4", "C5", "C3"]), ["11", "21", "1"]);
     assert_eq!(model._get_text("A20"), "");
+}
+
+/// The selection of Excel's Data Table dialog: the formulas above the table
+/// and the values to its left are in it.
+fn selection_model<'a>() -> Model<'a> {
+    let mut model = new_empty_model();
+    model._set("A1", "5");
+    model._set("A2", "1");
+    model._set("C3", "=A1*10");
+    model._set("D3", "=A1*A2");
+    model._set("B4", "1");
+    model._set("B5", "2");
+    model._set("B6", "3");
+    model
+}
+
+#[test]
+fn set_data_table_over_the_selection() {
+    let mut model = selection_model();
+    let selection = area(&model, "B3:D6");
+    model.set_data_table(&selection, None, Some("A1")).unwrap();
+    model.evaluate();
+    assert_eq!(model._get_formula("C4"), "=TABLE(,A1)");
+    assert_eq!(texts(&model, &["C4", "C5", "C6"]), ["10", "20", "30"]);
+    assert_eq!(texts(&model, &["D4", "D5", "D6"]), ["1", "2", "3"]);
+    // The row above and the column to the left are not part of the array
+    assert_eq!(model._get_formula("C3"), "=A1*10");
+    assert_eq!(model._get_text("B4"), "1");
+}
+
+#[test]
+fn set_data_table_with_two_inputs() {
+    let mut model = selection_model();
+    // The corner B3 holds the formula; the values along row 3 go into A2
+    model._set("B3", "=A1*A2");
+    model._set("C3", "10");
+    model._set("D3", "20");
+    let selection = area(&model, "B3:D6");
+    // Inputs are written like references, absolute or not, any case
+    model
+        .set_data_table(&selection, Some("$a$2"), Some("A$1"))
+        .unwrap();
+    model.evaluate();
+    assert_eq!(model._get_formula("C4"), "=TABLE(A2,A1)");
+    assert_eq!(
+        texts(&model, &["C4", "D4", "C6", "D6"]),
+        ["10", "20", "30", "60"]
+    );
+}
+
+#[test]
+fn set_data_table_refuses_what_excel_refuses() {
+    let mut model = selection_model();
+    let selection = area(&model, "B3:D6");
+    let invalid = Err("Input cell reference is not valid.".to_string());
+    for input in ["A1:A2", "Sheet1!A1", "A", "1", "", "XFE1", "C4", "D6"] {
+        assert_eq!(model.set_data_table(&selection, None, Some(input)), invalid);
+        assert_eq!(model.set_data_table(&selection, Some(input), None), invalid);
+    }
+    assert!(model.set_data_table(&selection, None, None).is_err());
+    // A row of values above and a column to the left are needed
+    assert!(model
+        .set_data_table(&area(&model, "B3:B6"), None, Some("A1"))
+        .is_err());
+    assert!(model
+        .set_data_table(&area(&model, "B3:D3"), None, Some("A1"))
+        .is_err());
+    // within the sheet
+    let mut outside = Area {
+        sheet: 0,
+        row: 1_048_575, // to row 1048577
+        column: 2,
+        width: 3,
+        height: 3,
+    };
+    assert!(model.set_data_table(&outside, None, Some("A1")).is_err());
+    outside.row = 0;
+    assert!(model.set_data_table(&outside, None, Some("A1")).is_err());
+    // with no overflow
+    outside.row = i32::MAX - 1;
+    assert!(model.set_data_table(&outside, None, Some("A1")).is_err());
+    outside.width = i32::MAX;
+    outside.row = 3;
+    assert!(model.set_data_table(&outside, None, Some("A1")).is_err());
+    outside.width = 3;
+    outside.sheet = 7;
+    assert!(model.set_data_table(&outside, None, Some("A1")).is_err());
+    // Nothing was written
+    model.evaluate();
+    assert_eq!(texts(&model, &["C4", "D6"]), ["", ""]);
+}
+
+#[test]
+fn set_data_table_over_an_array_is_refused() {
+    // A part of another array cannot be written, as for any array
+    let mut model = selection_model();
+    model
+        .set_user_array_formula(0, 6, 4, 2, 2, "={1,2;3,4}")
+        .unwrap();
+    let selection = area(&model, "B3:E7");
+    assert!(model.set_data_table(&selection, None, Some("A1")).is_err());
+}
+
+#[test]
+fn set_data_table_in_another_language() {
+    // German: the name of TABLE and `;` between the arguments
+    let mut model = Model::new_empty("model", "de", "UTC", "de").unwrap();
+    model._set("A1", "5");
+    model._set("C3", "=A1*10");
+    model._set("B4", "1");
+    model._set("B5", "2");
+    let selection = area(&model, "B3:C5");
+    model.set_data_table(&selection, None, Some("A1")).unwrap();
+    model.evaluate();
+    assert_eq!(model._get_formula("C4"), "=MEHRFACHOPERATION(;A1)");
+    assert_eq!(texts(&model, &["C4", "C5"]), ["10", "20"]);
+    assert_eq!(
+        model.set_user_input(0, 7, 7, "=mehrfachoperation(;A1)".to_string()),
+        Err("That function isn't valid.".to_string())
+    );
 }

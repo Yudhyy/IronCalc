@@ -456,6 +456,7 @@ impl<'a> UserModel<'a> {
         if !is_valid_row(row) {
             return Err("Invalid row".to_string());
         }
+        self.model.refuse_typed_table(sheet, row, column, value)?;
         let old_value = self
             .model
             .workbook
@@ -502,7 +503,8 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
-    /// Calls [`Model::set_user_input`] and appends to `diff_list` the diffs for the
+    /// Writes `value` as [`Model::set_user_input`] does, without refusing TABLE
+    /// (see [`UserModel::set_user_input`]), and appends to `diff_list` the diffs for the
     /// side effects it has on the cell link: URL-like values are auto-linked (which
     /// also applies the link style when the cell was not linked before) and an empty
     /// input removes the link. The `SetCellValue` diff for the input itself is not
@@ -517,7 +519,7 @@ impl<'a> UserModel<'a> {
     ) -> Result<(), String> {
         let old_link = self.model.get_cell_link(sheet, row, column)?;
         let old_style = self.model.get_cell_style_or_none(sheet, row, column)?;
-        self.model.set_user_input(sheet, row, column, value)?;
+        self.model.set_input(sheet, row, column, value)?;
         let new_link = self.model.get_cell_link(sheet, row, column)?;
         if new_link == old_link {
             return Ok(());
@@ -2105,7 +2107,8 @@ impl<'a> UserModel<'a> {
         }
     }
 
-    /// Sets an array formula in the given range.
+    /// Sets an array formula in the given range. TABLE cannot be typed: a data
+    /// table is made with [`UserModel::set_data_table`].
     pub fn set_user_array_formula(
         &mut self,
         sheet: u32,
@@ -2115,6 +2118,40 @@ impl<'a> UserModel<'a> {
         height: i32,
         formula: &str,
     ) -> Result<(), String> {
+        self.model.refuse_typed_table(sheet, row, column, formula)?;
+        let area = Area {
+            sheet,
+            row,
+            column,
+            width,
+            height,
+        };
+        self.set_array_formula_with_undo(&area, formula)
+    }
+
+    /// Makes a data table (What-If Analysis) over `selection`, as Excel's Data
+    /// Table dialog does: see [`Model::set_data_table`]. It can be undone.
+    pub fn set_data_table(
+        &mut self,
+        selection: &Area,
+        row_input: Option<&str>,
+        column_input: Option<&str>,
+    ) -> Result<(), String> {
+        let (results, formula) =
+            self.model
+                .data_table_formula(selection, row_input, column_input)?;
+        self.set_array_formula_with_undo(&results, &formula)
+    }
+
+    /// Writes an array formula over `area`, as one step to undo
+    fn set_array_formula_with_undo(&mut self, area: &Area, formula: &str) -> Result<(), String> {
+        let Area {
+            sheet,
+            row,
+            column,
+            width,
+            height,
+        } = *area;
         let ws = self.model.workbook.worksheet(sheet)?;
         let mut old_values = Vec::new();
         for r in row..row + height {
@@ -2131,7 +2168,7 @@ impl<'a> UserModel<'a> {
             old_values.push(row_vals);
         }
         self.model
-            .set_user_array_formula(sheet, row, column, width, height, formula)?;
+            .set_array_formula(sheet, row, column, width, height, formula)?;
         self.push_diff_list(vec![Diff::SetArrayValue {
             sheet,
             row,

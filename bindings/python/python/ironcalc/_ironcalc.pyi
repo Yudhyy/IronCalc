@@ -232,6 +232,16 @@ class Model:
     def set_user_array_formula(
         self, sheet: int, row: int, column: int, width: int, height: int, formula: str
     ) -> None: ...
+    def set_data_table(
+        self,
+        sheet: int,
+        start_row: int,
+        start_column: int,
+        end_row: int,
+        end_column: int,
+        row_input: str | None = None,
+        column_input: str | None = None,
+    ) -> None: ...
     def update_cell_with_text(
         self, sheet: int, row: int, column: int, value: str
     ) -> None: ...
@@ -494,6 +504,16 @@ class UserModel:
     def set_user_input(self, sheet: int, row: int, column: int, value: str) -> None: ...
     def set_user_array_formula(
         self, sheet: int, row: int, column: int, width: int, height: int, formula: str
+    ) -> None: ...
+    def set_data_table(
+        self,
+        sheet: int,
+        start_row: int,
+        start_column: int,
+        end_row: int,
+        end_column: int,
+        row_input: str | None = None,
+        column_input: str | None = None,
     ) -> None: ...
     def get_cell_content(self, sheet: int, row: int, column: int) -> str: ...
     def get_cell_value(

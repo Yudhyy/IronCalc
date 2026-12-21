@@ -45,6 +45,27 @@ Setting values
 
    Sets an array (spill) formula covering ``width`` x ``height`` cells.
 
+.. method:: Model.set_data_table(sheet, start_row, start_column, end_row, end_column, row_input: str | None = None, column_input: str | None = None)
+
+   Makes a data table (What-If Analysis) over the selection, as Excel's Data
+   Table dialog does. The first row and the first column of the selection hold
+   what the table works out, the rest of it gets the results: the array formula
+   ``TABLE(row_input, column_input)``.
+
+   * With a ``column_input`` only, each value down the first column is put in
+     that cell, and the formulas along the first row are worked out.
+   * With a ``row_input`` only, each value along the first row is put in it, and
+     the formulas down the first column are worked out.
+   * With both, the values of the first row go into ``row_input``, those of the
+     first column into ``column_input``, for the formula in the corner.
+
+   An input is a cell of the same sheet, like ``"B3"`` or ``"$B$3"``, outside
+   the results. Invalid inputs, or a selection smaller than 2 x 2, raise
+   :class:`WorkbookError`. TABLE itself cannot be typed: a formula with TABLE
+   given to ``set_user_input`` or ``set_user_array_formula`` raises
+   :class:`WorkbookError`. The cells of a table are copied as their values.
+   Nothing is evaluated: call :meth:`Model.evaluate`. Data tables are read from and saved to xlsx.
+
 .. method:: Model.clear_cell_contents(sheet: int, row: int, column: int)
 
    Clears the content of a single cell, keeping the formatting.

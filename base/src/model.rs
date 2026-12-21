@@ -2822,12 +2822,28 @@ impl<'a> Model<'a> {
     /// # }
     /// ```
     ///
+    /// A formula with TABLE cannot be typed: "That function isn't valid." A
+    /// data table is made with [`Model::set_data_table`].
+    ///
     /// See also:
     /// * [Model::update_cell_with_formula()]
     /// * [Model::update_cell_with_number()]
     /// * [Model::update_cell_with_bool()]
     /// * [Model::update_cell_with_text()]
     pub fn set_user_input(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        value: String,
+    ) -> Result<(), String> {
+        self.refuse_typed_table(sheet, row, column, &value)?;
+        self.set_input(sheet, row, column, value)
+    }
+
+    /// [`Model::set_user_input`] for content already in the workbook, that
+    /// is moved, pasted or filled: a formula with TABLE is not refused.
+    pub(crate) fn set_input(
         &mut self,
         sheet: u32,
         row: i32,
@@ -2931,8 +2947,25 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Sets an array formula in an area (CSE formula)
+    /// Sets an array formula in an area (CSE formula). TABLE cannot be typed:
+    /// "That function isn't valid." A data table is made with
+    /// [`Model::set_data_table`].
     pub fn set_user_array_formula(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        width: i32,
+        height: i32,
+        value: &str,
+    ) -> Result<(), String> {
+        self.refuse_typed_table(sheet, row, column, value)?;
+        self.set_array_formula(sheet, row, column, width, height, value)
+    }
+
+    /// [`Model::set_user_array_formula`] for any formula, TABLE included: for
+    /// arrays that are moved, and data tables.
+    pub(crate) fn set_array_formula(
         &mut self,
         sheet: u32,
         row: i32,
@@ -3066,7 +3099,7 @@ impl<'a> Model<'a> {
         // just use set user input on every cell
         for r in row..row + height {
             for c in column..column + width {
-                self.set_user_input(sheet, r, c, value.to_string())?;
+                self.set_input(sheet, r, c, value.to_string())?;
             }
         }
 
@@ -3128,6 +3161,30 @@ impl<'a> Model<'a> {
         Ok(index)
     }
 
+    /// Parses a formula typed in (sheet, row, column), without its `=`. One that
+    /// fails to parse is tried again with a closing parenthesis: `SUM(A1:A3`.
+    pub(crate) fn parse_user_formula(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        formula: &str,
+    ) -> Result<Node, String> {
+        let cell_reference = CellReferenceRC {
+            sheet: self.workbook.worksheet(sheet)?.get_name(),
+            row,
+            column,
+        };
+        let parsed_formula = self.parser.parse(formula, &cell_reference);
+        if let Node::ParseErrorKind(_) = parsed_formula {
+            let closed = self.parser.parse(&format!("{formula})"), &cell_reference);
+            if !matches!(closed, Node::ParseErrorKind(_)) {
+                return Ok(closed);
+            }
+        }
+        Ok(parsed_formula)
+    }
+
     fn set_cell_with_formula(
         &mut self,
         sheet: u32,
@@ -3136,22 +3193,7 @@ impl<'a> Model<'a> {
         formula: &str,
         style: i32,
     ) -> Result<i32, String> {
-        let worksheet = self.workbook.worksheet_mut(sheet)?;
-        let cell_reference = CellReferenceRC {
-            sheet: worksheet.get_name(),
-            row,
-            column,
-        };
-        let mut parsed_formula = self.parser.parse(formula, &cell_reference);
-        // If the formula fails to parse try adding a parenthesis
-        // SUM(A1:A3  => SUM(A1:A3)
-        if let Node::ParseErrorKind(_) = parsed_formula {
-            let new_parsed_formula = self.parser.parse(&format!("{formula})"), &cell_reference);
-            match new_parsed_formula {
-                Node::ParseErrorKind(_) => {}
-                _ => parsed_formula = new_parsed_formula,
-            }
-        }
+        let parsed_formula = self.parse_user_formula(sheet, row, column, formula)?;
         let static_result = run_static_analysis_on_node(&parsed_formula);
         let is_dynamic = !matches!(static_result, StaticResult::Scalar);
 
@@ -3177,22 +3219,7 @@ impl<'a> Model<'a> {
         width: i32,
         height: i32,
     ) -> Result<i32, String> {
-        let worksheet = self.workbook.worksheet_mut(sheet)?;
-        let cell_reference = CellReferenceRC {
-            sheet: worksheet.get_name(),
-            row,
-            column,
-        };
-        let mut parsed_formula = self.parser.parse(formula, &cell_reference);
-        // If the formula fails to parse try adding a parenthesis
-        // SUM(A1:A3  => SUM(A1:A3)
-        if let Node::ParseErrorKind(_) = parsed_formula {
-            let new_parsed_formula = self.parser.parse(&format!("{formula})"), &cell_reference);
-            match new_parsed_formula {
-                Node::ParseErrorKind(_) => {}
-                _ => parsed_formula = new_parsed_formula,
-            }
-        }
+        let parsed_formula = self.parse_user_formula(sheet, row, column, formula)?;
         let static_result = run_static_analysis_on_node(&parsed_formula);
 
         let formula_index = self.shared_formula_index(sheet, parsed_formula, static_result)?;

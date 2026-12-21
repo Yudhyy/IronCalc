@@ -102,6 +102,45 @@ pub mod stringify;
 #[cfg(test)]
 mod tests;
 
+/// True if `wanted` holds for a function anywhere in the formula, also where
+/// it is not evaluated: `IF(FALSE,SUBTOTAL(9,A1:A3),10)`. Only the formula
+/// itself counts, not what its defined names, its named functions or the
+/// cells it refers to stand for.
+pub(crate) fn contains_function(node: &Node, wanted: &dyn Fn(&Function) -> bool) -> bool {
+    let contains = |node: &Node| contains_function(node, wanted);
+    match node {
+        Node::FunctionKind { kind, args } => wanted(kind) || args.iter().any(contains),
+        Node::NamedFunctionKind { args, .. } | Node::OpUnionKind(args) => args.iter().any(contains),
+        Node::LambdaDefKind { body, .. } => contains(body),
+        Node::LambdaCallKind { lambda, args } => contains(lambda) || args.iter().any(contains),
+        Node::OpRangeKind { left, right }
+        | Node::OpIntersectKind { left, right }
+        | Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right }
+        | Node::CompareKind { left, right, .. } => contains(left) || contains(right),
+        Node::UnaryKind { right, .. } => contains(right),
+        Node::ImplicitIntersection { child, .. } | Node::SpillRangeOperator { child } => {
+            contains(child)
+        }
+        Node::BooleanKind(_)
+        | Node::NumberKind(_)
+        | Node::StringKind(_)
+        | Node::ReferenceKind { .. }
+        | Node::RangeKind { .. }
+        | Node::WrongReferenceKind { .. }
+        | Node::WrongRangeKind { .. }
+        | Node::ArrayKind(_)
+        | Node::DefinedNameKind { .. }
+        | Node::TableNameKind(_)
+        | Node::NamedVariableKind { .. }
+        | Node::ErrorKind(_)
+        | Node::ParseErrorKind(_)
+        | Node::EmptyArgKind => false,
+    }
+}
+
 /// True for a node that can stand for a reference: what the space
 /// (intersection) operator takes on its left.
 fn is_reference_node(node: &Node) -> bool {

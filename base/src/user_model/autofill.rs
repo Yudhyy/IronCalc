@@ -495,7 +495,7 @@ impl<'a> UserModel<'a> {
                 }
 
                 self.model
-                    .set_user_input(sheet, row, column, target_value.to_string())?;
+                    .set_input(sheet, row, column, target_value.to_string())?;
 
                 // Compute the new style and set it
                 let new_style = self.model.get_style_for_cell(sheet, source_row, column)?;
@@ -675,7 +675,7 @@ impl<'a> UserModel<'a> {
                 }
 
                 self.model
-                    .set_user_input(sheet, row, column, target_value.to_string())?;
+                    .set_input(sheet, row, column, target_value.to_string())?;
 
                 let new_style = self.model.get_style_for_cell(sheet, row, source_column)?;
                 // Compute the new style and set it

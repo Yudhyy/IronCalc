@@ -57,6 +57,8 @@
 //! * Every evaluation works out every case of every table again, like it
 //!   evaluates every formula again.
 
+mod create;
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 

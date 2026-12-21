@@ -8,6 +8,7 @@ use std::io::{Cursor, Read};
 use ironcalc::export::save_xlsx_to_writer;
 use ironcalc::import::{load_from_xlsx, load_from_xlsx_bytes};
 use ironcalc_base::cell::CellValue;
+use ironcalc_base::expressions::types::Area;
 use ironcalc_base::Model;
 
 /// A small profit model made in Excel: the profit (D9) is the revenue, the
@@ -138,11 +139,19 @@ fn one_input_tables<'a>() -> Model<'a> {
             .set_user_input(0, reference.row, reference.column, value.to_string())
             .unwrap();
     }
+    // The selections B3:D5 and F3:H5, as in Excel's Data Table dialog
+    let selection = |column| Area {
+        sheet: 0,
+        row: 3,
+        column,
+        width: 3,
+        height: 3,
+    };
     model
-        .set_user_array_formula(0, 4, 3, 2, 2, "=TABLE(,A1)")
+        .set_data_table(&selection(2), None, Some("A1"))
         .unwrap();
     model
-        .set_user_array_formula(0, 4, 7, 2, 2, "=TABLE(A1,)")
+        .set_data_table(&selection(6), Some("A1"), None)
         .unwrap();
     model.evaluate();
     model

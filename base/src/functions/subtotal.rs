@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use crate::{
     calc_result::CalcResult,
     expressions::{
-        parser::{parse_range, ArrayNode, Node},
+        parser::{contains_function, parse_range, ArrayNode, Node},
         token::Error,
         types::CellReferenceIndex,
     },
@@ -95,46 +95,9 @@ impl Aggregation {
 /// formula itself counts, not what its defined names, its named functions or
 /// the cells it refers to stand for.
 fn contains_subtotal(node: &Node) -> bool {
-    match node {
-        Node::FunctionKind { kind, args } => {
-            matches!(kind, Function::Subtotal | Function::Aggregate)
-                || args.iter().any(contains_subtotal)
-        }
-        Node::NamedFunctionKind { args, .. } | Node::OpUnionKind(args) => {
-            args.iter().any(contains_subtotal)
-        }
-        Node::LambdaDefKind { body, .. } => contains_subtotal(body),
-        Node::LambdaCallKind { lambda, args } => {
-            contains_subtotal(lambda) || args.iter().any(contains_subtotal)
-        }
-        Node::OpRangeKind { left, right }
-        | Node::OpIntersectKind { left, right }
-        | Node::OpConcatenateKind { left, right }
-        | Node::OpSumKind { left, right, .. }
-        | Node::OpProductKind { left, right, .. }
-        | Node::OpPowerKind { left, right }
-        | Node::CompareKind { left, right, .. } => {
-            contains_subtotal(left) || contains_subtotal(right)
-        }
-        Node::UnaryKind { right, .. } => contains_subtotal(right),
-        Node::ImplicitIntersection { child, .. } | Node::SpillRangeOperator { child } => {
-            contains_subtotal(child)
-        }
-        Node::BooleanKind(_)
-        | Node::NumberKind(_)
-        | Node::StringKind(_)
-        | Node::ReferenceKind { .. }
-        | Node::RangeKind { .. }
-        | Node::WrongReferenceKind { .. }
-        | Node::WrongRangeKind { .. }
-        | Node::ArrayKind(_)
-        | Node::DefinedNameKind { .. }
-        | Node::TableNameKind(_)
-        | Node::NamedVariableKind { .. }
-        | Node::ErrorKind(_)
-        | Node::ParseErrorKind(_)
-        | Node::EmptyArgKind => false,
-    }
+    contains_function(node, &|kind| {
+        matches!(kind, Function::Subtotal | Function::Aggregate)
+    })
 }
 
 /// What SUBTOTAL or AGGREGATE leave out of their references, and what they

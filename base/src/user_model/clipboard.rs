@@ -147,12 +147,20 @@ impl<'a> UserModel<'a> {
             let mut text_row = Vec::new();
             for column in column_start..=column_end {
                 let text = self.get_formatted_cell_value(sheet, row, column)?;
-                let content = self.get_cell_content(sheet, row, column)?;
                 let style = self.model.get_style_for_cell(sheet, row, column)?;
-                let is_spill = matches!(
-                    self.model.get_cell_structure(sheet, row, column)?,
-                    CellStructure::SpillArray { .. } | CellStructure::SpillDynamic { .. }
-                );
+                // A data table is copied as its values: TABLE cannot be pasted
+                let (content, is_spill) =
+                    match self.model.data_table_value_to_copy(sheet, row, column) {
+                        Some(value) => (value, false),
+                        None => (
+                            self.get_cell_content(sheet, row, column)?,
+                            matches!(
+                                self.model.get_cell_structure(sheet, row, column)?,
+                                CellStructure::SpillArray { .. }
+                                    | CellStructure::SpillDynamic { .. }
+                            ),
+                        ),
+                    };
                 let link = self.model.get_cell_link(sheet, row, column)?;
                 data_row.insert(
                     column,
@@ -329,7 +337,7 @@ impl<'a> UserModel<'a> {
         for (target_row, target_column, old_value, old_style, new_value, style) in changes {
             if let Some(ref v) = new_value {
                 self.model
-                    .set_user_input(sheet, target_row, target_column, v.clone())?;
+                    .set_input(sheet, target_row, target_column, v.clone())?;
                 diff_list.push(Diff::SetCellValue {
                     sheet,
                     row: target_row,
@@ -562,7 +570,7 @@ impl<'a> UserModel<'a> {
                         }
                         old_values.push(row_values);
                     }
-                    self.model.set_user_array_formula(
+                    self.model.set_array_formula(
                         ext_sheet,
                         ext_row,
                         ext_col,
@@ -582,7 +590,7 @@ impl<'a> UserModel<'a> {
                     continue;
                 }
                 self.model
-                    .set_user_input(ext_sheet, ext_row, ext_col, new_formula.clone())?;
+                    .set_input(ext_sheet, ext_row, ext_col, new_formula.clone())?;
                 diff_list.push(Diff::SetCellValue {
                     sheet: ext_sheet,
                     row: ext_row,

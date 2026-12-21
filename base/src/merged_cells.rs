@@ -123,7 +123,7 @@ impl<'a> Model<'a> {
                     // text at the anchor so the formula stays as written.
                     let content =
                         self.get_localized_cell_content(sheet, source_row, source_column)?;
-                    self.set_user_input(sheet, row, column, content)?;
+                    self.set_input(sheet, row, column, content)?;
                 }
                 Some(cell) => {
                     self.workbook

@@ -773,7 +773,7 @@ impl<'a> UserModel<'a> {
                 } => {
                     needs_evaluation = true;
                     self.model
-                        .set_user_input(*sheet, *row, *column, new_value.to_string())?;
+                        .set_input(*sheet, *row, *column, new_value.to_string())?;
                 }
                 Diff::SetArrayValue {
                     sheet,
@@ -785,9 +785,8 @@ impl<'a> UserModel<'a> {
                     old_values: _,
                 } => {
                     needs_evaluation = true;
-                    self.model.set_user_array_formula(
-                        *sheet, *row, *column, *width, *height, new_value,
-                    )?;
+                    self.model
+                        .set_array_formula(*sheet, *row, *column, *width, *height, new_value)?;
                 }
                 Diff::SetColumnWidth {
                     sheet,

@@ -72,7 +72,7 @@ impl UserModel<'_> {
                     old_value
                 };
                 self.model
-                    .set_user_input(sheet, row, column, label.to_string())?;
+                    .set_input(sheet, row, column, label.to_string())?;
                 needs_evaluation = true;
                 diff_list.push(Diff::SetCellValue {
                     sheet,

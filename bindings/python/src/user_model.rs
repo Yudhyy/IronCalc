@@ -307,6 +307,30 @@ impl PyUserModel {
             .map_err(to_py_err)
     }
 
+    /// Makes a data table (What-If Analysis) over the selection, as Excel's Data
+    /// Table dialog does. Its first row and first column hold what the table
+    /// works out, the rest gets the results: the array formula
+    /// TABLE(row_input, column_input). An input is a cell of the same sheet,
+    /// like "B3", outside the results; at least one is needed.
+    /// The change can be undone.
+    #[pyo3(signature = (sheet, start_row, start_column, end_row, end_column, row_input=None, column_input=None))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_data_table(
+        &mut self,
+        sheet: u32,
+        start_row: i32,
+        start_column: i32,
+        end_row: i32,
+        end_column: i32,
+        row_input: Option<&str>,
+        column_input: Option<&str>,
+    ) -> PyResult<()> {
+        let selection = area(sheet, start_row, start_column, end_row, end_column);
+        self.model
+            .set_data_table(&selection, row_input, column_input)
+            .map_err(to_py_err)
+    }
+
     /// Returns the content of a cell as the user would see it in the editor:
     /// the formula if there is one or the raw value otherwise
     pub fn get_cell_content(&self, sheet: u32, row: i32, column: i32) -> PyResult<String> {
