@@ -8,7 +8,10 @@ use xlsx::export::{save_to_icalc, save_to_xlsx, save_xlsx_to_writer};
 use xlsx::import;
 
 use crate::types::PyCellType;
-use crate::{area, cell_value_to_py, from_python, leak_str, py_to_color, to_py_err, to_python};
+use crate::{
+    area, cell_value_to_py, from_python, leak_str, py_to_color, to_maximum_iterations, to_py_err,
+    to_python,
+};
 
 use serde::Serialize;
 
@@ -248,6 +251,30 @@ impl PyUserModel {
     /// Sets the cell the workbook focuses on when it is opened
     pub fn set_focus_on_open(&mut self, focus: Option<(u32, i32, i32)>) -> PyResult<()> {
         self.model.set_focus_on_open(focus).map_err(to_py_err)
+    }
+
+    /// Returns the iterative calculation settings: {"enabled", "maximum_iterations",
+    /// "maximum_change"}. Off by default, with 100 iterations and a change of 0.001.
+    pub fn get_iterative_calculation<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let settings: crate::IterativeCalculation = self.model.get_iterative_calculation().into();
+        to_python(py, &settings)
+    }
+
+    /// Sets the iterative calculation settings and evaluates the workbook. When enabled,
+    /// circular references are recalculated, carrying on from the values the cells hold
+    /// as Excel does, until no cell changes by `maximum_change` or more, or for at most
+    /// `maximum_iterations` times (1 to 32767). When disabled they evaluate to #CIRC!.
+    /// The change can be undone.
+    pub fn set_iterative_calculation(
+        &mut self,
+        enabled: bool,
+        maximum_iterations: i64,
+        maximum_change: f64,
+    ) -> PyResult<()> {
+        let maximum_iterations = to_maximum_iterations(maximum_iterations)?;
+        self.model
+            .set_iterative_calculation(enabled, maximum_iterations, maximum_change)
+            .map_err(to_py_err)
     }
 
     // Cell values

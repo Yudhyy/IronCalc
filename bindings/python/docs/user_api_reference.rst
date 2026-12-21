@@ -393,3 +393,14 @@ Workbook properties
    The cell the workbook opens on, as ``(sheet, row, column)``, where ``sheet``
    is the sheet index. It is saved to xlsx as the active sheet and selected cell.
    With ``None`` the workbook opens on A1 of the first visible sheet.
+
+.. method:: UserModel.get_iterative_calculation() -> dict
+.. method:: UserModel.set_iterative_calculation(enabled: bool, maximum_iterations: int, maximum_change: float)
+
+   Excel's iterative calculation, as ``{"enabled", "maximum_iterations",
+   "maximum_change"}``. Off by default, with 100 iterations and a maximum change
+   of 0.001. When enabled, circular references are recalculated, carrying on from
+   the values the cells hold, until no cell changes by ``maximum_change`` or more,
+   or for at most ``maximum_iterations`` times (1 to 32767). When disabled they
+   evaluate to ``#CIRC!``. Setting it evaluates the workbook; invalid settings
+   raise :class:`WorkbookError`. The settings are saved to xlsx.

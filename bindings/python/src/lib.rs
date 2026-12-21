@@ -122,6 +122,35 @@ impl From<xlsx::base::FmtSettings> for FmtSettings {
     }
 }
 
+// Local mirror of `ironcalc_base::types::IterativeCalculation`, which does not implement Serialize
+#[derive(Serialize)]
+pub(crate) struct IterativeCalculation {
+    pub enabled: bool,
+    pub maximum_iterations: u32,
+    pub maximum_change: f64,
+}
+
+impl From<xlsx::base::types::IterativeCalculation> for IterativeCalculation {
+    fn from(settings: xlsx::base::types::IterativeCalculation) -> Self {
+        IterativeCalculation {
+            enabled: settings.enabled,
+            maximum_iterations: settings.maximum_iterations,
+            maximum_change: settings.maximum_change,
+        }
+    }
+}
+
+/// A Python int can be negative or larger than a u32: report it as a WorkbookError,
+/// with the same message the workbook gives for any other count out of range.
+pub(crate) fn to_maximum_iterations(maximum_iterations: i64) -> PyResult<u32> {
+    u32::try_from(maximum_iterations).map_err(|_| {
+        to_py_err(format!(
+            "Invalid maximum iterations: {maximum_iterations}. It must be from 1 to {}",
+            xlsx::base::types::IterativeCalculation::MAXIMUM_ITERATIONS
+        ))
+    })
+}
+
 // Top level utility functions
 
 /// Returns the column name ("A", "B", ..., "XFD") for a column number (1-indexed)
