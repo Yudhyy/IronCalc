@@ -47,7 +47,7 @@ use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::token::Error;
 use crate::expressions::types::CellReferenceIndex;
 use crate::model::Model;
-use crate::types::{ArrayKind, Cell, FormulaValue, IterativeCalculation, Worksheet};
+use crate::types::{ArrayKind, Cell, FormulaValue, Worksheet};
 
 /// The hasher of the maps the evaluation keeps about positions. Their keys are
 /// three small integers and every formula looks several of them up, which
@@ -81,7 +81,7 @@ pub(crate) type KeyBuild = std::hash::BuildHasherDefault<KeyHasher>;
 /// `(sheet, row, column)`: a position in the workbook.
 pub(crate) type CellKey = (u32, i32, i32);
 
-fn key(cell: CellReferenceIndex) -> CellKey {
+pub(crate) fn key(cell: CellReferenceIndex) -> CellKey {
     (cell.sheet, cell.row, cell.column)
 }
 
@@ -431,12 +431,18 @@ pub(crate) struct Evaluation {
     /// from the top once the recursion has unwound.
     pub(crate) unwinding: bool,
     /// True while an iterative calculation runs. A read that closes a loop then
-    /// gets the value its cell held after the previous recalculation instead of
-    /// `#CIRC!`.
+    /// gets the value its cell held after the previous iteration instead of
+    /// `#CIRC!`. See `iterative_calculation.rs`.
     pub(crate) iterating: bool,
-    /// Set when a read closed a loop during the current iterative calculation.
-    /// Without one there is nothing to recalculate.
-    pub(crate) loop_met: bool,
+    /// While iterating, the cells of the current pass whose value depends on a
+    /// loop: the cells on a loop and the cells that read them, directly or not.
+    pub(crate) tainted: HashSet<CellKey, KeyBuild>,
+    /// While iterating, the value every tainted cell held before the current
+    /// iteration. Empty after an iteration in which no read closed a loop.
+    pub(crate) before_iteration: HashMap<CellKey, FormulaValue, KeyBuild>,
+    /// Number of iterations the last `evaluate()` ran, 1 when not iterating.
+    /// For tests and tuning.
+    pub(crate) iterations_in_last_evaluation: u32,
 }
 
 /// How deep the recursion may go when nobody has said otherwise, in formulas
@@ -490,7 +496,9 @@ impl Default for Evaluation {
             stack_base: 0,
             unwinding: false,
             iterating: false,
-            loop_met: false,
+            tainted: HashSet::default(),
+            before_iteration: HashMap::default(),
+            iterations_in_last_evaluation: 0,
         }
     }
 }
@@ -534,39 +542,9 @@ impl<'a> Model<'a> {
             self.evaluate_iteratively(&settings);
         } else {
             self.evaluate_once();
+            self.evaluation.iterations_in_last_evaluation = 1;
         }
         self.evaluate_conditional_formatting();
-    }
-
-    /// Evaluates the workbook again and again until the cells settle.
-    ///
-    /// Every pass is a complete evaluation. A formula that reads a cell that is
-    /// still being evaluated gets the value that cell held when the previous
-    /// pass ended, zero if it had none. The passes stop when no cell changed by
-    /// `maximum_change` or more between two of them, or after `maximum_iterations`
-    /// of them. The values of the last pass are kept. A workbook without loops
-    /// needs a single pass.
-    fn evaluate_iteratively(&mut self, settings: &IterativeCalculation) {
-        self.forget_formula_values();
-        self.evaluation.iterating = true;
-        self.evaluation.loop_met = false;
-        let mut previous = self.formula_numbers();
-        let mut restarts = 0;
-        for _ in 0..settings.maximum_iterations.max(1) {
-            self.evaluate_once();
-            restarts += self.evaluation.restarts_in_last_evaluation;
-            if !self.evaluation.loop_met {
-                break;
-            }
-            let current = self.formula_numbers();
-            let change = max_absolute_change(&previous, &current);
-            previous = current;
-            if change < settings.maximum_change.abs() {
-                break;
-            }
-        }
-        self.evaluation.restarts_in_last_evaluation = restarts;
-        self.evaluation.iterating = false;
     }
 
     /// Runs passes until one completes without a restart. `RestartLog` learns
@@ -574,7 +552,7 @@ impl<'a> Model<'a> {
     /// circular; see there for why the loop ends. A marked anchor stores
     /// `#CIRC!` and keeps no spill cells: its stale cells are dropped when it
     /// is marked, so there is nothing of it to read or to contradict.
-    fn evaluate_once(&mut self) {
+    pub(crate) fn evaluate_once(&mut self) {
         let Survey {
             formulas,
             dynamic_anchors,
@@ -607,60 +585,6 @@ impl<'a> Model<'a> {
             self.restore_dynamic_spills(&spills_before);
         }
         self.evaluation.restarts_in_last_evaluation = log.restarts;
-    }
-
-    /// What a cell in a loop contributes to the cell that closes the loop: the
-    /// number or boolean it held after the previous pass, zero for anything else.
-    fn previous_value(&self, cell_reference: CellReferenceIndex) -> CalcResult {
-        match self.fetch_cell(cell_reference).as_deref() {
-            Some(Cell::CellFormula { v, .. } | Cell::ArrayFormula { v, .. }) => match v {
-                FormulaValue::Number(n) => CalcResult::Number(*n),
-                FormulaValue::Boolean(b) => CalcResult::Boolean(*b),
-                _ => CalcResult::Number(0.0),
-            },
-            _ => CalcResult::Number(0.0),
-        }
-    }
-
-    /// Clears the values of all formulas, so that an iterative calculation always
-    /// starts from zero, whatever the workbook held before.
-    fn forget_formula_values(&mut self) {
-        for worksheet in &mut self.workbook.worksheets {
-            let formulas: Vec<(i32, i32)> = worksheet
-                .sheet_data
-                .cells()
-                .filter(|(_, _, cell)| FormulaCell::of(cell).is_some())
-                .map(|(row, column, _)| (row, column))
-                .collect();
-            for (row, column) in formulas {
-                if let Some(Cell::CellFormula { v, .. } | Cell::ArrayFormula { v, .. }) =
-                    worksheet.sheet_data.cell_mut(row, column)
-                {
-                    *v = FormulaValue::Unevaluated;
-                }
-            }
-        }
-    }
-
-    /// The numeric value of every formula cell.
-    fn formula_numbers(&self) -> HashMap<CellKey, f64> {
-        let mut numbers = HashMap::new();
-        for (sheet, worksheet) in self.workbook.worksheets.iter().enumerate() {
-            for (row, column, cell) in worksheet.sheet_data.cells() {
-                if let Cell::CellFormula {
-                    v: FormulaValue::Number(n),
-                    ..
-                }
-                | Cell::ArrayFormula {
-                    v: FormulaValue::Number(n),
-                    ..
-                } = &*cell
-                {
-                    numbers.insert((sheet as u32, row, column), *n);
-                }
-            }
-        }
-        numbers
     }
 
     /// Sets how many formulas deep the evaluation may recurse. A formula that
@@ -831,6 +755,7 @@ impl<'a> Model<'a> {
         state.depth = 0;
         state.unwinding = false;
         state.circular = circular_anchors.iter().copied().collect();
+        state.tainted.clear();
         state.in_pass = true;
         // What a formula read is put on record to be contradicted by an
         // anchor's spill. With no dynamic anchor in the workbook nothing
@@ -930,11 +855,22 @@ impl<'a> Model<'a> {
         let anchor_state = self.evaluation.cells.get(&key(anchor_reference)).copied();
         match (kind, anchor_state) {
             // Written by the anchor in this pass.
-            (_, Some(CellState::Evaluated)) => self.stored_value(cell_reference),
+            (_, Some(CellState::Evaluated)) => {
+                if self.evaluation.iterating {
+                    self.note_read(anchor_reference);
+                }
+                self.stored_value(cell_reference)
+            }
             // A CSE area is fixed: its anchor is evaluated first and the cell
             // holds what it wrote. If the anchor is running, this read closes a
-            // cycle, which `evaluate_cell` reports.
-            (ArrayKind::Cse, Some(CellState::Evaluating)) => self.evaluate_cell(anchor_reference),
+            // cycle, which `evaluate_cell` reports. When iterating it gets what
+            // this cell held after the previous iteration.
+            (ArrayKind::Cse, Some(CellState::Evaluating)) => {
+                if self.evaluation.iterating {
+                    return self.close_loop_at_spill_cell(cell_reference, anchor_reference);
+                }
+                self.evaluate_cell(anchor_reference)
+            }
             (ArrayKind::Cse, None) => {
                 self.evaluate_cell(anchor_reference);
                 self.stored_value(cell_reference)
@@ -976,13 +912,17 @@ impl<'a> Model<'a> {
         match self.evaluation.cells.get(&key) {
             Some(CellState::Evaluating) => {
                 if self.evaluation.iterating {
-                    self.evaluation.loop_met = true;
-                    return self.previous_value(cell_reference);
+                    return self.close_loop(cell_reference);
                 }
                 self.mark_cycle(cell_reference);
                 return circular_reference(cell_reference);
             }
-            Some(CellState::Evaluated) => return self.stored_value(cell_reference),
+            Some(CellState::Evaluated) => {
+                if self.evaluation.iterating {
+                    self.note_read(cell_reference);
+                }
+                return self.stored_value(cell_reference);
+            }
             None => {}
         }
         self.evaluation.cells.insert(key, CellState::Evaluating);
@@ -1141,7 +1081,7 @@ impl<'a> Model<'a> {
     }
 
     /// The value currently stored at a position, empty if there is no cell.
-    fn stored_value(&self, cell_reference: CellReferenceIndex) -> CalcResult {
+    pub(crate) fn stored_value(&self, cell_reference: CellReferenceIndex) -> CalcResult {
         match self.fetch_cell(cell_reference) {
             Some(cell) => self.get_cell_value(&cell, cell_reference),
             None => CalcResult::EmptyCell,
@@ -1325,22 +1265,6 @@ impl<'a> Model<'a> {
         });
         true
     }
-}
-
-/// The largest difference in absolute value between the cells of two passes. A
-/// cell missing from one of them counts as zero.
-fn max_absolute_change(previous: &HashMap<CellKey, f64>, current: &HashMap<CellKey, f64>) -> f64 {
-    let mut change: f64 = 0.0;
-    for (position, value) in current {
-        let before = previous.get(position).copied().unwrap_or(0.0);
-        change = change.max((value - before).abs());
-    }
-    for (position, before) in previous {
-        if !current.contains_key(position) {
-            change = change.max(before.abs());
-        }
-    }
-    change
 }
 
 fn circular_reference(cell_reference: CellReferenceIndex) -> CalcResult {

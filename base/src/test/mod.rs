@@ -68,6 +68,7 @@ mod test_invalid_formulas;
 mod test_inverted_ranges;
 mod test_issue_623;
 mod test_iterative_calculation;
+mod test_iterative_calculation_edge_cases;
 mod test_math;
 mod test_merged_cells;
 mod test_metadata;

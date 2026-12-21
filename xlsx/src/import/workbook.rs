@@ -89,7 +89,8 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
             comment,
         })
     }
-    // The calculation properties
+    // The calculation properties. A count out of range is brought into range,
+    // a count or a delta that cannot be used is left at its default.
     let mut iterative_calculation = IterativeCalculation::default();
     if let Some(calc_pr) = doc.descendants().find(|n| n.has_tag_name("calcPr")) {
         iterative_calculation.enabled =
@@ -98,11 +99,13 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
             .attribute("iterateCount")
             .and_then(|s| s.trim().parse::<u32>().ok())
         {
-            iterative_calculation.maximum_iterations = count;
+            iterative_calculation.maximum_iterations =
+                count.clamp(1, IterativeCalculation::MAXIMUM_ITERATIONS);
         }
         if let Some(delta) = calc_pr
             .attribute("iterateDelta")
             .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|delta| delta.is_finite() && *delta >= 0.0)
         {
             iterative_calculation.maximum_change = delta;
         }

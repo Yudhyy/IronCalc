@@ -597,7 +597,7 @@ impl<'a> UserModel<'a> {
                         old_value.enabled,
                         old_value.maximum_iterations,
                         old_value.maximum_change,
-                    );
+                    )?;
                 }
                 Diff::SetWorkbookName {
                     old_value,
@@ -1151,7 +1151,7 @@ impl<'a> UserModel<'a> {
                         new_value.enabled,
                         new_value.maximum_iterations,
                         new_value.maximum_change,
-                    );
+                    )?;
                 }
                 Diff::SetWorkbookName {
                     old_value: _,

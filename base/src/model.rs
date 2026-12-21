@@ -4039,18 +4039,20 @@ impl<'a> Model<'a> {
     /// do not settle within the limit.
     ///
     /// With `enabled` unset, a circular reference evaluates to `#CIRC!`.
+    ///
+    /// Fails, and changes nothing, unless `maximum_iterations` is from 1 to
+    /// [`IterativeCalculation::MAXIMUM_ITERATIONS`] and `maximum_change` is a
+    /// finite number, zero or larger.
     pub fn set_iterative_calculation(
         &mut self,
         enabled: bool,
         maximum_iterations: u32,
         maximum_change: f64,
-    ) {
-        self.workbook.settings.iterative_calculation = IterativeCalculation {
-            enabled,
-            maximum_iterations,
-            maximum_change,
-        };
+    ) -> Result<(), String> {
+        self.workbook.settings.iterative_calculation =
+            IterativeCalculation::new(enabled, maximum_iterations, maximum_change)?;
         self.evaluate();
+        Ok(())
     }
 
     /// Gets the iterative calculation settings of the workbook

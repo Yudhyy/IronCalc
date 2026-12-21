@@ -2426,17 +2426,17 @@ impl<'a> UserModel<'a> {
         maximum_iterations: u32,
         maximum_change: f64,
     ) -> Result<(), String> {
-        let diff_list = vec![Diff::SetIterativeCalculation {
-            old_value: self.get_iterative_calculation(),
-            new_value: IterativeCalculation {
-                enabled,
-                maximum_iterations,
-                maximum_change,
-            },
-        }];
-        self.push_diff_list(diff_list);
+        let old_value = self.get_iterative_calculation();
+        let new_value = IterativeCalculation::new(enabled, maximum_iterations, maximum_change)?;
+        if old_value == new_value {
+            return Ok(());
+        }
         self.model
-            .set_iterative_calculation(enabled, maximum_iterations, maximum_change);
+            .set_iterative_calculation(enabled, maximum_iterations, maximum_change)?;
+        self.push_diff_list(vec![Diff::SetIterativeCalculation {
+            old_value,
+            new_value,
+        }]);
         Ok(())
     }
 

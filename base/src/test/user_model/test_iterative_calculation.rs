@@ -82,3 +82,29 @@ fn survives_a_round_trip_through_bytes() {
         }
     );
 }
+
+#[test]
+fn invalid_settings_are_rejected_and_not_recorded() {
+    let mut model = new_empty_user_model();
+    assert!(model.set_iterative_calculation(true, 0, 0.001).is_err());
+    assert!(model.set_iterative_calculation(true, 10, f64::NAN).is_err());
+    assert!(model.set_iterative_calculation(true, 10, -1.0).is_err());
+    assert_eq!(
+        model.get_iterative_calculation(),
+        IterativeCalculation::default()
+    );
+    assert!(!model.can_undo());
+}
+
+#[test]
+fn setting_the_same_values_again_is_not_recorded() {
+    let mut model = new_empty_user_model();
+    model.set_iterative_calculation(true, 30, 0.01).unwrap();
+    model.set_iterative_calculation(true, 30, 0.01).unwrap();
+    model.undo().unwrap();
+    assert_eq!(
+        model.get_iterative_calculation(),
+        IterativeCalculation::default()
+    );
+    assert!(!model.can_undo());
+}

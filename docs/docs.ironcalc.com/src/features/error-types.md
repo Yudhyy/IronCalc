@@ -107,9 +107,13 @@ For instance, in the cell `A1` the formula `=A1*2` is a circular dependency.
 
 Other spreadsheet engines use circular dependencies to do "loop computations", run "sensitivity analysis" or "goal seek".
 
-IronCalc can do this if you turn on iterative calculation in the workbook settings, as Excel does with "Enable iterative calculation". Cells that depend on themselves are then recalculated until the largest change of any cell is smaller than the maximum change, or until the maximum number of iterations is reached. A cell that has no value yet counts as zero. If the values have not settled by then, the last values are kept and there is no error.
+IronCalc can do this if you turn on iterative calculation in the workbook settings, as Excel does with "Enable iterative calculation". The workbook is then recalculated again and again, and a formula that closes a loop reads the value the cell had after the previous recalculation, whatever it is: a number, a boolean, a text or an error. The first recalculation starts from zero. It stops when the cells that depend on a loop change by less than the maximum change, or when the maximum number of iterations is reached. A boolean, a text or an error that is still changing means the loop has not settled. If the values have not settled by then, the last values are kept and there is no error.
 
-In Rust the setting is `Model::set_iterative_calculation(enabled, maximum_iterations, maximum_change)` (also available on `UserModel`). By default it is off, with 100 iterations and a maximum change of 0.001. The setting is saved in the `calcPr` element of xlsx files.
+Every recalculation starts again from zero, so the same workbook always gives the same values. In Excel each recalculation carries on from the values of the previous one.
+
+A dynamic array that spills into its own loop is still `#CIRC!`.
+
+In Rust the setting is `Model::set_iterative_calculation(enabled, maximum_iterations, maximum_change)` (also available on `UserModel`). By default it is off, with 100 iterations and a maximum change of 0.001. The maximum number of iterations goes from 1 to 32767, as in Excel, and the maximum change is a number zero or larger. The setting is saved in the `calcPr` element of xlsx files.
 
 ## IronCalc specific errors
 

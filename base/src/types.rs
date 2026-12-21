@@ -112,10 +112,43 @@ pub struct Metadata {
 pub struct IterativeCalculation {
     /// When false a circular reference evaluates to `#CIRC!`.
     pub enabled: bool,
-    /// The most recalculations that are run.
+    /// The most recalculations that are run, from 1 to
+    /// [`IterativeCalculation::MAXIMUM_ITERATIONS`].
     pub maximum_iterations: u32,
-    /// Recalculation stops once no cell changes by this much or more.
+    /// Recalculation stops once no cell changes by this much or more. A finite
+    /// number, zero or larger.
     pub maximum_change: f64,
+}
+
+impl IterativeCalculation {
+    /// The largest `maximum_iterations` there can be, as in Excel.
+    pub const MAXIMUM_ITERATIONS: u32 = 32767;
+
+    /// Checked settings: `maximum_iterations` from 1 to
+    /// [`IterativeCalculation::MAXIMUM_ITERATIONS`] and `maximum_change` a finite
+    /// number, zero or larger.
+    pub fn new(
+        enabled: bool,
+        maximum_iterations: u32,
+        maximum_change: f64,
+    ) -> Result<IterativeCalculation, String> {
+        if !(1..=Self::MAXIMUM_ITERATIONS).contains(&maximum_iterations) {
+            return Err(format!(
+                "Invalid maximum iterations: {maximum_iterations}. It must be from 1 to {}",
+                Self::MAXIMUM_ITERATIONS
+            ));
+        }
+        if !maximum_change.is_finite() || maximum_change < 0.0 {
+            return Err(format!(
+                "Invalid maximum change: {maximum_change}. It must be a number, zero or larger"
+            ));
+        }
+        Ok(IterativeCalculation {
+            enabled,
+            maximum_iterations,
+            maximum_change,
+        })
+    }
 }
 
 impl Default for IterativeCalculation {

@@ -58,6 +58,7 @@ mod cut_paste;
 mod evaluation;
 mod functions;
 mod implicit_intersection;
+mod iterative_calculation;
 pub mod links;
 mod merged_cells;
 mod model;
