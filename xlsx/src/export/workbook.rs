@@ -34,7 +34,7 @@ use std::collections::HashMap;
 use ironcalc_base::expressions::parser::{new_parser_english, stringify::to_excel_string};
 use ironcalc_base::expressions::types::CellReferenceRC;
 use ironcalc_base::expressions::utils::{number_to_column, parse_reference_a1, quote_name};
-use ironcalc_base::types::{DateSystem, SheetState, Workbook};
+use ironcalc_base::types::{DateSystem, IterativeCalculation, SheetState, Workbook};
 
 use super::escape::escape_xml;
 use super::xml_constants::XML_DECLARATION;
@@ -200,6 +200,18 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
         DateSystem::Excel1904 => "<workbookPr date1904=\"1\"/>",
         DateSystem::IronCalc | DateSystem::Excel1900 => "",
     };
+    // The iteration attributes are written only when they differ from the
+    // defaults of the format, so that a workbook that does not use them is
+    // exported as before.
+    let iterative_calculation = &workbook.settings.iterative_calculation;
+    let calc_pr_iterate = if *iterative_calculation == IterativeCalculation::default() {
+        String::new()
+    } else {
+        let iterate = if iterative_calculation.enabled { 1 } else { 0 };
+        let iterate_count = iterative_calculation.maximum_iterations;
+        let iterate_delta = iterative_calculation.maximum_change;
+        format!(" iterate=\"{iterate}\" iterateCount=\"{iterate_count}\" iterateDelta=\"{iterate_delta}\"")
+    };
     format!("{XML_DECLARATION}\n\
     <workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
     {workbook_pr}\
@@ -212,6 +224,6 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
       <definedNames>\
         {defined_names}\
       </definedNames>\
-      <calcPr fullCalcOnLoad=\"1\"/>\
+      <calcPr fullCalcOnLoad=\"1\"{calc_pr_iterate}/>\
     </workbook>")
 }

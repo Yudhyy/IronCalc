@@ -18,8 +18,8 @@ use crate::{
     locale::get_locale,
     model::{get_milliseconds_since_epoch, Model, ParsedDefinedName},
     types::{
-        parameter_names, DateSystem, DefinedName, Metadata, NamedFunction, SheetState,
-        StoredFormula, Workbook, WorkbookSettings, Worksheet,
+        parameter_names, DateSystem, DefinedName, IterativeCalculation, Metadata, NamedFunction,
+        SheetState, StoredFormula, Workbook, WorkbookSettings, Worksheet,
     },
     utils::ParsedReference,
 };
@@ -744,6 +744,7 @@ impl<'a> Model<'a> {
                 locale: locale_id.to_string(),
                 focus_on_open: None,
                 date_system: DateSystem::IronCalc,
+                iterative_calculation: IterativeCalculation::default(),
             },
             metadata: Metadata {
                 application: APPLICATION.to_string(),

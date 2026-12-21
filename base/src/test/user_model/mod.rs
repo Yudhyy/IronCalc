@@ -25,6 +25,7 @@ mod test_general;
 mod test_grid_lines;
 mod test_hidden_columns;
 mod test_hidden_selection;
+mod test_iterative_calculation;
 mod test_keyboard_navigation;
 mod test_keyboard_to_edge;
 mod test_language_switch;

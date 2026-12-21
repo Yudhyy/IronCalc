@@ -104,6 +104,30 @@ pub struct Metadata {
     pub last_modified: String, //"2020-11-20T16:24:35"
 }
 
+/// Settings for resolving circular references by repeated recalculation.
+///
+/// They mirror the `iterate`, `iterateCount` and `iterateDelta` attributes of the
+/// `calcPr` element of an xlsx file.
+#[derive(Encode, Decode, Debug, PartialEq, Clone)]
+pub struct IterativeCalculation {
+    /// When false a circular reference evaluates to `#CIRC!`.
+    pub enabled: bool,
+    /// The most recalculations that are run.
+    pub maximum_iterations: u32,
+    /// Recalculation stops once no cell changes by this much or more.
+    pub maximum_change: f64,
+}
+
+impl Default for IterativeCalculation {
+    fn default() -> Self {
+        IterativeCalculation {
+            enabled: false,
+            maximum_iterations: 100,
+            maximum_change: 0.001,
+        }
+    }
+}
+
 /// The date system of a workbook: how a date serial number maps to a calendar
 /// day. Times are the fractional part of the serial in every system.
 ///
@@ -162,7 +186,7 @@ impl FromStr for DateSystem {
     }
 }
 
-#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
+#[derive(Encode, Decode, Debug, PartialEq, Clone)]
 pub struct WorkbookSettings {
     pub tz: String,
     pub locale: String,
@@ -171,6 +195,8 @@ pub struct WorkbookSettings {
     pub focus_on_open: Option<FocusOnOpen>,
     /// How date serial numbers map to calendar days in this workbook.
     pub date_system: DateSystem,
+    /// When and how circular references are resolved by iteration.
+    pub iterative_calculation: IterativeCalculation,
 }
 
 /// The cell a workbook focuses on when it is opened.
