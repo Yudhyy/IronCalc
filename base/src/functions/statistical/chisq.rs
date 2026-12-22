@@ -1,5 +1,4 @@
-use statrs::distribution::{ChiSquared, Continuous, ContinuousCDF};
-
+use super::incomplete_gamma::{gamma_density, incomplete_gamma, inverse_incomplete_gamma};
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
 use crate::{
@@ -48,18 +47,13 @@ impl<'a> Model<'a> {
             );
         }
 
-        let dist = match ChiSquared::new(df) {
-            Ok(d) => d,
-            Err(_) => {
-                return CalcResult::new_error(
-                    Error::NUM,
-                    cell,
-                    "Invalid parameters for Chi-squared distribution".to_string(),
-                )
-            }
+        // A chi-squared variable with df degrees of freedom is twice a gamma
+        // variable of shape df / 2
+        let result = if cumulative {
+            incomplete_gamma(0.5 * df, 0.5 * x).0
+        } else {
+            0.5 * gamma_density(0.5 * df, 0.5 * x)
         };
-
-        let result = if cumulative { dist.cdf(x) } else { dist.pdf(x) };
 
         if result.is_nan() || result.is_infinite() {
             return CalcResult::new_error(
@@ -111,20 +105,8 @@ impl<'a> Model<'a> {
             );
         }
 
-        let dist = match ChiSquared::new(df) {
-            Ok(d) => d,
-            Err(_) => {
-                return CalcResult::new_error(
-                    Error::NUM,
-                    cell,
-                    "Invalid parameters for Chi-squared distribution".to_string(),
-                )
-            }
-        };
-
-        // Right-tail probability: P(X > x).
-        // Use sf(x) directly for better numerical properties than 1 - cdf(x).
-        let result = dist.sf(x);
+        // Right-tail probability: P(X > x)
+        let result = incomplete_gamma(0.5 * df, 0.5 * x).1;
 
         if result.is_nan() || result.is_infinite() || result < 0.0 {
             return CalcResult::new_error(
@@ -171,18 +153,7 @@ impl<'a> Model<'a> {
             );
         }
 
-        let dist = match ChiSquared::new(df) {
-            Ok(d) => d,
-            Err(_) => {
-                return CalcResult::new_error(
-                    Error::NUM,
-                    cell,
-                    "Invalid parameters for Chi-squared distribution".to_string(),
-                )
-            }
-        };
-
-        let x = dist.inverse_cdf(p);
+        let x = 2.0 * inverse_incomplete_gamma(0.5 * df, p, 1.0 - p);
 
         if x.is_nan() || x.is_infinite() || x < 0.0 {
             return CalcResult::new_error(
@@ -234,20 +205,8 @@ impl<'a> Model<'a> {
             );
         }
 
-        let dist = match ChiSquared::new(df) {
-            Ok(d) => d,
-            Err(_) => {
-                return CalcResult::new_error(
-                    Error::NUM,
-                    cell,
-                    "Invalid parameters for Chi-squared distribution".to_string(),
-                )
-            }
-        };
-
-        // Right-tail inverse: p = P(X > x) = SF(x) = 1 - CDF(x)
-        // So x = inverse_cdf(1 - p).
-        let x = dist.inverse_cdf(1.0 - p);
+        // Right-tail inverse: p = P(X > x)
+        let x = 2.0 * inverse_incomplete_gamma(0.5 * df, 1.0 - p, p);
 
         if x.is_nan() || x.is_infinite() || x < 0.0 {
             return CalcResult::new_error(
@@ -408,67 +367,63 @@ impl<'a> Model<'a> {
 
     // CHISQ.TEST(actual_range, expected_range)
     pub(crate) fn fn_chisq_test(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        // Every pair counts here, a pair of empty cells too (it is taken as 1
-        // observed against 1 expected), so whole columns are read whole.
-        let (width, height, values_left, values_right) =
-            match self.fn_get_two_matrices_unclipped(args, cell) {
-                Ok(v) => v,
-                Err(r) => return r,
-            };
-
-        let mut values = Vec::with_capacity(values_left.len());
-
-        // Now we have:
-        // - values: flattened (observed, expected)
-        // - width, height: shape
-        for i in 0..values_left.len() {
-            match (values_left[i], values_right[i]) {
-                (Some(v1), Some(v2)) => {
-                    values.push((v1, v2));
-                }
-                _ => {
-                    values.push((1.0, 1.0));
-                }
-            }
-        }
-        if width == 0 || height == 0 || values.len() < 2 {
+        if args.iter().any(|arg| matches!(arg, Node::EmptyArgKind)) {
             return CalcResult::new_error(
-                Error::NUM,
+                Error::VALUE,
+                cell,
+                "CHISQ.TEST needs two ranges".to_string(),
+            );
+        }
+        // The degrees of freedom come from the shape of the ranges, whatever
+        // is in them, so whole columns are read whole.
+        let (width, height, actual, expected) = match self.fn_get_two_matrices_unclipped(args, cell)
+        {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+
+        let total = width * height;
+        if total <= 1 {
+            return CalcResult::new_error(
+                Error::NA,
                 cell,
                 "CHISQ.TEST requires at least two data points".to_string(),
             );
         }
 
+        // Only numbers count: text, booleans and empty cells are skipped.
+        // A range without any number is a division by zero.
+        if actual.iter().all(Option::is_none) || expected.iter().all(Option::is_none) {
+            return CalcResult::new_error(
+                Error::DIV,
+                cell,
+                "No numbers in CHISQ.TEST data".to_string(),
+            );
+        }
+
+        // A pair counts when both of its values are numbers. Negative values
+        // are not rejected, only a negative statistic is.
         let mut chi2 = 0.0;
-        for (obs, exp) in &values {
-            if *obs < 0.0 || *exp < 0.0 {
-                return CalcResult::new_error(
-                    Error::NUM,
-                    cell,
-                    "Negative value in CHISQ.TEST data".to_string(),
-                );
-            }
-            if *exp == 0.0 {
+        for pair in actual.iter().zip(&expected) {
+            let (Some(observed), Some(expected)) = pair else {
+                continue;
+            };
+            if *expected == 0.0 {
                 return CalcResult::new_error(
                     Error::DIV,
                     cell,
                     "Zero expected value in CHISQ.TEST".to_string(),
                 );
             }
-            let diff = obs - exp;
-            chi2 += (diff * diff) / exp;
+            let diff = observed - expected;
+            chi2 += (diff * diff) / expected;
         }
 
-        if chi2 < 0.0 && chi2 > -1e-12 {
-            chi2 = 0.0;
-        }
-
-        let total = width * height;
-        if total <= 1 {
+        if chi2 < 0.0 {
             return CalcResult::new_error(
                 Error::NUM,
                 cell,
-                "CHISQ.TEST degrees of freedom is zero".to_string(),
+                "Negative statistic in CHISQ.TEST".to_string(),
             );
         }
 
@@ -478,25 +433,13 @@ impl<'a> Model<'a> {
             total - 1
         };
 
-        let dist = match ChiSquared::new(df as f64) {
-            Ok(d) => d,
-            Err(_) => {
-                return CalcResult::new_error(
-                    Error::NUM,
-                    cell,
-                    "Invalid degrees of freedom in CHISQ.TEST".to_string(),
-                );
-            }
-        };
-
-        let mut p = 1.0 - dist.cdf(chi2);
-
-        // clamp tiny fp noise
-        if p < 0.0 && p > -1e-15 {
-            p = 0.0;
-        }
-        if p > 1.0 && p < 1.0 + 1e-15 {
-            p = 1.0;
+        let p = incomplete_gamma(0.5 * df as f64, 0.5 * chi2).1;
+        if p.is_nan() {
+            return CalcResult::new_error(
+                Error::NUM,
+                cell,
+                "Invalid result for CHISQ.TEST".to_string(),
+            );
         }
 
         CalcResult::Number(p)

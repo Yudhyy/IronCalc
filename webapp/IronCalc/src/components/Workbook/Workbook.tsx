@@ -731,7 +731,7 @@ const Workbook = (
       setRedrawId((id) => id + 1);
     },
     onCellEditStart: (): void => {
-      // User presses F2, we start editing at the edn of the text
+      // User presses F2, we start editing at the end of the text
       const { sheet, row, column } = model.getSelectedView();
       const text = model.getCellContent(sheet, row, column);
       const { width: editorWidth, height: editorHeight } = getEditorSize(
@@ -1304,7 +1304,6 @@ const Workbook = (
           workbookState={workbookState}
           onSheetSelected={(sheet: number): void => {
             if (info[sheet].state !== "visible") {
-              // Selecting a hidden sheet unhides it, which is an edit
               if (!canEdit) {
                 return;
               }

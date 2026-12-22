@@ -1,32 +1,10 @@
-use statrs::distribution::{Continuous, ContinuousCDF, Gamma};
-use statrs::function::gamma::{gamma, ln_gamma};
+use libm::{lgamma, tgamma};
 
+use super::incomplete_gamma::{gamma_density, incomplete_gamma, inverse_incomplete_gamma};
 use crate::expressions::types::CellReferenceIndex;
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
-
-/// Γ(x) does not fit in an f64 from 171.6243769563027 on.
-const MAX_GAMMA_ARGUMENT: f64 = 171.7;
-
-/// Γ(x), also for 160 < x < 171.62 where Γ(x) still fits in an f64 but the
-/// Lanczos approximation overflows in its intermediate power.
-/// Uses Γ(x) = (x − 1)(x − 2)…(x − k) Γ(x − k) to step down below 160.
-fn gamma_of(x: f64) -> f64 {
-    if x <= 160.0 {
-        return gamma(x);
-    }
-    if x > MAX_GAMMA_ARGUMENT {
-        return f64::INFINITY;
-    }
-    let mut y = x;
-    let mut product = 1.0;
-    while y > 160.0 {
-        y -= 1.0;
-        product *= y;
-    }
-    product * gamma(y)
-}
 
 impl<'a> Model<'a> {
     pub(crate) fn fn_gamma(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
@@ -44,7 +22,8 @@ impl<'a> Model<'a> {
                 message: "Invalid parameter for Gamma function".to_string(),
             };
         }
-        let result = gamma_of(x);
+        // Infinite when Γ(x) does not fit in a double, from x = 171.62 on
+        let result = tgamma(x);
         if result.is_nan() || result.is_infinite() {
             return CalcResult::Error {
                 error: Error::NUM,
@@ -94,20 +73,24 @@ impl<'a> Model<'a> {
             );
         }
 
-        let rate = 1.0 / beta_scale;
+        // At zero the density is only given for a shape above 1, where it
+        // vanishes. It is infinite below 1; for a shape of exactly 1 the
+        // limit is 1 / beta, but that is an error too.
+        if !cumulative && x == 0.0 && alpha <= 1.0 {
+            return CalcResult::new_error(
+                Error::NUM,
+                cell,
+                "GAMMA.DIST density at 0 needs alpha > 1".to_string(),
+            );
+        }
 
-        let dist = match Gamma::new(alpha, rate) {
-            Ok(d) => d,
-            Err(_) => {
-                return CalcResult::new_error(
-                    Error::NUM,
-                    cell,
-                    "Invalid parameters for Gamma distribution".to_string(),
-                )
-            }
+        // In units of the scale it is the distribution of shape alpha
+        let t = x / beta_scale;
+        let result = if cumulative {
+            incomplete_gamma(alpha, t).0
+        } else {
+            gamma_density(alpha, t) / beta_scale
         };
-
-        let result = if cumulative { dist.cdf(x) } else { dist.pdf(x) };
 
         if result.is_nan() || result.is_infinite() {
             return CalcResult::new_error(
@@ -155,20 +138,7 @@ impl<'a> Model<'a> {
             );
         }
 
-        let rate = 1.0 / beta_scale;
-
-        let dist = match Gamma::new(alpha, rate) {
-            Ok(d) => d,
-            Err(_) => {
-                return CalcResult::new_error(
-                    Error::NUM,
-                    cell,
-                    "Invalid parameters for Gamma distribution".to_string(),
-                )
-            }
-        };
-
-        let x = dist.inverse_cdf(p);
+        let x = beta_scale * inverse_incomplete_gamma(alpha, p, 1.0 - p);
         if x.is_nan() || x.is_infinite() || x < 0.0 {
             return CalcResult::new_error(
                 Error::NUM,
@@ -195,7 +165,7 @@ impl<'a> Model<'a> {
                 message: "Invalid parameter for Gamma function".to_string(),
             };
         }
-        let result = ln_gamma(x);
+        let result = lgamma(x);
         if result.is_nan() || result.is_infinite() {
             return CalcResult::Error {
                 error: Error::NUM,

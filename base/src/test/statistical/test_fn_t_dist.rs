@@ -160,7 +160,7 @@ fn test_fn_t_inv_2t_smoke() {
     model._set("A5", "=T.INV.2T(0.1, 10, 1)");
 
     // Domain errors:
-    // p <= 0 or p > 1
+    // p <= 0
     model._set("A6", "=T.INV.2T(0, 10)");
     // df < 1
     model._set("A8", "=T.INV.2T(0.1, 0)");
@@ -171,9 +171,8 @@ fn test_fn_t_inv_2t_smoke() {
     assert_eq!(model._get_text("A2"), *"2.228138852");
     assert_eq!(model._get_text("A3"), *"0");
 
-    // NB: Excel returns -0.699812061 for T.INV.2T(1.5, 10)
-    // which seems inconsistent with its documented behavior
-    assert_eq!(model._get_text("A7"), *"#NUM!");
+    // A probability between 1 and 2 gives minus the value at 2 - p
+    assert_eq!(model._get_text("A7"), *"-0.699812061");
 
     assert_eq!(model._get_text("A4"), *"#ERROR!");
     assert_eq!(model._get_text("A5"), *"#ERROR!");
@@ -208,4 +207,111 @@ fn test_fn_t_dist_arguments() {
     assert_eq!(model._get_text("B2"), *"#ERROR!");
     assert_eq!(model._get_text("B3"), *"8");
     assert_eq!(model._get_text("B4"), *"#ERROR!");
+}
+
+// Reference values computed with mpmath: (formula, value, relative tolerance)
+#[test]
+fn test_fn_t_dist_and_inv_precision() {
+    let mut model = new_empty_model();
+    let cases = [
+        ("T.DIST(1.5,10,TRUE)", "0.91774633677727990958", "1E-13"),
+        ("T.DIST(-40,5,TRUE)", "9.2059810858864771776E-8", "1E-13"),
+        ("T.DIST(0,7,FALSE)", "0.38499145083226732785", "1E-13"),
+        ("T.DIST(1.5,10,FALSE)", "0.12744479428709168073", "1E-13"),
+        (
+            "T.DIST(2,1000000,FALSE)",
+            "0.053991060997102184493",
+            "1E-13",
+        ),
+        ("T.DIST.2T(3,4)", "0.039941968071718827276", "1E-13"),
+        ("T.DIST.RT(100,3)", "1.1022609615924555587E-6", "1E-13"),
+        ("T.INV(0.001,12)", "-3.9296332646264918828", "1E-13"),
+        ("T.INV(1E-30,3)", "-10331108360.446529095", "1E-13"),
+        ("T.INV.2T(0.05,99)", "1.9842169515864174951", "1E-13"),
+        ("T.INV.2T(1E-10,30)", "9.6673517624925579186", "1E-13"),
+        (
+            "CONFIDENCE.T(0.05,50000,100)",
+            "9921.0847579320874755",
+            "1E-13",
+        ),
+    ];
+    for (row, (formula, expected, tolerance)) in cases.iter().enumerate() {
+        model._set(
+            &format!("A{}", row + 1),
+            &format!("=ABS({formula}/{expected}-1)<{tolerance}"),
+        );
+    }
+    model.evaluate();
+
+    for (row, (formula, expected, _)) in cases.iter().enumerate() {
+        assert_eq!(
+            model._get_text(&format!("A{}", row + 1)),
+            *"TRUE",
+            "{formula} is not {expected}"
+        );
+    }
+}
+
+#[test]
+fn test_fn_t_dist_near_zero_keeps_digits() {
+    // Near 0 the distribution moves by pdf(0) * x, with pdf(0) = 0.375 for
+    // 4 degrees of freedom. 1 - cdf(x) used to round that away entirely.
+    let mut model = new_empty_model();
+    model._set("A1", "=ROUND((T.DIST(1E-8,4,TRUE)-0.5)*1E8,6)");
+    model._set("A2", "=ROUND((0.5-T.DIST(-1E-8,4,TRUE))*1E8,6)");
+    model._set("A3", "=ROUND((0.5-T.DIST.RT(1E-8,4))*1E8,6)");
+    model._set("A4", "=ROUND((1-T.DIST.2T(1E-8,4))*1E8,6)");
+    model._set("A5", "=ROUND((0.5-TDIST(1E-8,4,1))*1E8,6)");
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), *"0.375");
+    assert_eq!(model._get_text("A2"), *"0.375");
+    assert_eq!(model._get_text("A3"), *"0.375");
+    assert_eq!(model._get_text("A4"), *"0.75");
+    assert_eq!(model._get_text("A5"), *"0.375");
+}
+
+#[test]
+fn test_fn_t_inv_2t_probability_above_one() {
+    let mut model = new_empty_model();
+    model._set("A2", "=T.INV.2T(1.5, 10)+T.INV.2T(0.5, 10)");
+    model._set("A3", "=T.INV.2T(1.5, 2.9)+T.INV.2T(0.5, 2)");
+    model._set("A4", "=T.INV.2T(2, 10)");
+    model._set("A5", "=T.INV.2T(2.5, 10)");
+    model._set(
+        "A6",
+        "=ABS(T.INV.2T(1.0000001, 10)/-1.2849890182155129E-7-1)<1E-7",
+    );
+    model._set("A7", "=T.INV.2T(1.999, 10)");
+    model.evaluate();
+
+    assert_eq!(model._get_text("A2"), *"0");
+    assert_eq!(model._get_text("A3"), *"0");
+    assert_eq!(model._get_text("A4"), *"#NUM!");
+    assert_eq!(model._get_text("A5"), *"#NUM!");
+    assert_eq!(model._get_text("A6"), *"TRUE");
+    assert_eq!(model._get_text("A7"), *"-4.586893859");
+}
+
+#[test]
+fn test_fn_t_dist_density_below_one_degree_of_freedom() {
+    let mut model = new_empty_model();
+    model._set("A1", "=T.DIST(,,)");
+    model._set("A2", "=T.DIST(0, 0, FALSE)");
+    // The cumulative function is out of range instead
+    model._set("A3", "=T.DIST(1, 0, TRUE)");
+    model._set("A4", "=T.DIST(1, , TRUE)");
+    model._set("A5", "=T.DIST(1, -1, FALSE)");
+    model._set("A6", "=T.DIST(1, 0, FALSE)");
+    model._set("A7", "=T.DIST(0, 0.5, FALSE)");
+    model._set("A8", "=T.DIST(1, -1, TRUE)");
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), *"#DIV/0!");
+    assert_eq!(model._get_text("A2"), *"#DIV/0!");
+    assert_eq!(model._get_text("A3"), *"#NUM!");
+    assert_eq!(model._get_text("A4"), *"#NUM!");
+    assert_eq!(model._get_text("A5"), *"#DIV/0!");
+    assert_eq!(model._get_text("A6"), *"#DIV/0!");
+    assert_eq!(model._get_text("A7"), *"#DIV/0!");
+    assert_eq!(model._get_text("A8"), *"#NUM!");
 }

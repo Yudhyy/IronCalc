@@ -200,3 +200,116 @@ fn test_fn_gamma_huge_arguments() {
     assert_eq!(model._get_text("A3"), *"#NUM!");
     assert_eq!(model._get_text("A4"), *"#NUM!");
 }
+
+#[test]
+fn test_fn_gamma_integers_are_factorials() {
+    let mut model = new_empty_model();
+    // Γ(n) = (n - 1)!, to the last digit while it is an exact double
+    for n in 1..=23 {
+        model._set(&format!("A{n}"), &format!("=GAMMA({n})-FACT({n}-1)"));
+    }
+    // After that, within a few units in the last place
+    for n in 24..=171 {
+        model._set(
+            &format!("A{n}"),
+            &format!("=ABS(GAMMA({n})/FACT({n}-1)-1)<1E-15"),
+        );
+    }
+    model.evaluate();
+
+    for n in 1..=23 {
+        assert_eq!(model._get_text(&format!("A{n}")), *"0", "GAMMA({n})");
+    }
+    for n in 24..=171 {
+        assert_eq!(model._get_text(&format!("A{n}")), *"TRUE", "GAMMA({n})");
+    }
+}
+
+#[test]
+fn test_fn_gamma_ln_near_its_zeros() {
+    let mut model = new_empty_model();
+    // ln Γ(x) crosses zero at 1 and 2: the digits there are all significant
+    model._set("A1", "=GAMMALN(1)");
+    model._set("A2", "=GAMMALN(2)");
+    model._set("A3", "=GAMMALN(1.000001)*1E+6");
+    model._set("A4", "=GAMMALN(2.000001)*1E+6");
+    model._set("A5", "=GAMMALN.PRECISE(1.000001)*1E+6");
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), *"0");
+    assert_eq!(model._get_text("A2"), *"0");
+    assert_eq!(model._get_text("A3"), *"-0.577214842");
+    assert_eq!(model._get_text("A4"), *"0.422784658");
+    assert_eq!(model._get_text("A5"), *"-0.577214842");
+}
+
+// Reference values computed with mpmath: (formula, value, relative tolerance)
+#[test]
+fn test_fn_gamma_dist_and_inv_precision() {
+    let mut model = new_empty_model();
+    let cases = [
+        ("GAMMA.DIST(10,9,2,TRUE)", "0.06809363472184855877", "1E-14"),
+        (
+            "GAMMA.DIST(10,9,2,FALSE)",
+            "0.032639019674079372329",
+            "1E-14",
+        ),
+        (
+            "GAMMA.DIST(2000,1000,2,TRUE)",
+            "0.5042052441802155085",
+            "1E-14",
+        ),
+        (
+            "GAMMA.DIST(1E-5,9,2,TRUE)",
+            "5.3822646906896911142E-54",
+            "1E-13",
+        ),
+        (
+            "(1-GAMMA.DIST(0.3,0.5,3,TRUE))",
+            "0.65472084601857702044",
+            "1E-14",
+        ),
+        ("GAMMA.INV(1E-7,9,2)", "1.4902187371078088989", "1E-14"),
+        ("GAMMA.INV(0.5,1000,2)", "1999.3333728539303641", "1E-14"),
+        ("GAMMA.INV(0.25,0.1,5)", "2.8958566474848032612E-6", "1E-13"),
+        ("GAMMA.INV(GAMMA.DIST(10,9,2,TRUE),9,2)", "10", "1E-14"),
+        (
+            "GAMMA.INV(GAMMA.DIST(3,200,0.02,TRUE),200,0.02)",
+            "3",
+            "1E-13",
+        ),
+    ];
+    for (row, (formula, expected, tolerance)) in cases.iter().enumerate() {
+        model._set(
+            &format!("A{}", row + 1),
+            &format!("=ABS({formula}/{expected}-1)<{tolerance}"),
+        );
+    }
+    model.evaluate();
+
+    for (row, (formula, expected, _)) in cases.iter().enumerate() {
+        assert_eq!(
+            model._get_text(&format!("A{}", row + 1)),
+            *"TRUE",
+            "{formula} is not {expected}"
+        );
+    }
+}
+
+#[test]
+fn test_fn_gamma_dist_density_at_zero() {
+    let mut model = new_empty_model();
+    model._set("A1", "=GAMMA.DIST(0, 1, 1, FALSE)");
+    model._set("A2", "=GAMMA.DIST(0, 0.5, 1, FALSE)");
+    model._set("A3", "=GAMMA.DIST(0, 9, 2, FALSE)");
+    // The cumulative function is fine there
+    model._set("A4", "=GAMMA.DIST(0, 1, 1, TRUE)");
+    model._set("A5", "=GAMMA.DIST(0, 0.5, 1, TRUE)");
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), *"#NUM!");
+    assert_eq!(model._get_text("A2"), *"#NUM!");
+    assert_eq!(model._get_text("A3"), *"0");
+    assert_eq!(model._get_text("A4"), *"0");
+    assert_eq!(model._get_text("A5"), *"0");
+}
