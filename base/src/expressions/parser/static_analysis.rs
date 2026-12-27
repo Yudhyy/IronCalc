@@ -56,10 +56,58 @@ fn is_range_reference(s: &str) -> bool {
  This formulas will not be compatible with old versions of the engine. The FG will stringify this as `=SUM(_xlfn.SIMPLE(A1:A7))`.
  */
 
-/// Traverses the formula tree adding the implicit intersection operator in all arguments of functions that
-/// expect a scalar but get a range.
+/// What the place a node is in does with a range or an array. These are the
+/// "token classes" of Excel (value, reference and array).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Context {
+    /// The cell itself: it shows a single value, so ranges are intersected and
+    /// arrays collapsed to their top left element.
+    Cell,
+    /// A single value: `SIN(·)`, `·+1`. Ranges are intersected. Arrays are left
+    /// alone, the calculation is done element by element.
+    Value,
+    /// Takes a range as it is, `SUM(A1:A3)`, but a calculation in it is a
+    /// `Value`: `SUM(A1:A3*2)` is `SUM(@A1:A3*2)`.
+    Reference,
+    /// Everything in it is calculated as an array: `SUMPRODUCT(A1:A3*2)`.
+    Array,
+}
+
+impl Context {
+    /// Whether a range is intersected here
+    fn intersects(self) -> bool {
+        matches!(self, Context::Cell | Context::Value)
+    }
+
+    /// The context of the operands of an operator (`+`, `&`, `>`, ...)
+    fn of_operands(self) -> Context {
+        match self {
+            Context::Reference => Context::Value,
+            context => context,
+        }
+    }
+
+    /// The context of an argument of a function that is itself in this context
+    fn of_argument(self, signature: &Signature, argument: &Node) -> Context {
+        match signature {
+            Signature::Array => Context::Array,
+            Signature::SingleValue => Context::Value,
+            Signature::Branch if self.intersects() => Context::Value,
+            Signature::Branch | Signature::Choice => Context::Reference,
+            // The rest are calculated as arrays if the function is
+            _ if self == Context::Array => Context::Array,
+            Signature::Scalar => Context::Value,
+            Signature::ScalarReference if is_reference(argument) => Context::Value,
+            Signature::ScalarReference | Signature::Vector | Signature::Error => Context::Reference,
+        }
+    }
+}
+
+/// Traverses the formula tree adding the implicit intersection operator to the
+/// ranges that are in a place where a single value is expected.
 ///  * A:A => @A:A
 ///  * SIN(A1:D1) => SIN(@A1:D1)
+///  * SUM(A1:A3*B1:B3) => SUM(@A1:A3*@B1:B3)
 ///
 /// A value that is known to be an array of more than one element, in a place
 /// that expects a scalar, is collapsed too: a legacy formula shows the top left
@@ -70,36 +118,90 @@ fn is_range_reference(s: &str) -> bool {
 /// Arrays in the scalar arguments of a function are left alone: legacy Excel
 /// evaluates the function element by element (`SUM(ABS({-1,-2}))` is 3).
 ///
-/// Assumes formula return a scalar
+/// With `add` the node is the formula of a cell, that shows a single value.
+/// Without it, it is in a place that takes a range.
 pub fn add_implicit_intersection(node: &mut Node, add: bool) {
-    // Ranges inside are intersected first, so that `A1:A3+{1,2}` intersects
-    // `A1:A3` with the row, as legacy Excel does.
-    add_implicit_intersection_to_ranges(node, add);
-    if !add || matches!(node, Node::ImplicitIntersection { .. }) {
-        return;
-    }
-    // Like ranges, LET and LAMBDA never get an automatic intersection.
-    if matches!(
-        node,
-        Node::FunctionKind {
-            kind: Function::Let | Function::Lambda,
-            ..
-        }
-    ) {
-        return;
-    }
-    if let StaticResult::Array(rows, columns) = run_static_analysis_on_node(node) {
-        if rows * columns > 1 {
-            *node = Node::ImplicitIntersection {
-                automatic: true,
-                child: Box::new(node.clone()),
-            };
-        }
-    }
+    let context = if add {
+        Context::Cell
+    } else {
+        Context::Reference
+    };
+    intersect(node, context);
 }
 
-fn add_implicit_intersection_to_ranges(node: &mut Node, add: bool) {
+/// Whether the formula of a cell means something else once it is written to a
+/// file as the formula of a normal cell and read again, because
+/// [`add_implicit_intersection`] adds an operator that it does not have:
+/// `SUM(A1:A3*B1:B3)` would be `SUM(@A1:A3*@B1:B3)`. Such a formula has to be
+/// written as an array formula, as Excel does.
+pub fn needs_array_formula(node: &Node) -> bool {
+    intersect(&mut node.clone(), Context::Cell)
+}
+
+/// Adds the operators that `node` needs in `context`. Returns whether one was
+/// added that can change the result of the formula.
+fn intersect(node: &mut Node, context: Context) -> bool {
+    if let Node::ImplicitIntersection { child, .. } = node {
+        let mut child = child.as_ref().clone();
+        if matches!(child, Node::ImplicitIntersection { .. }) {
+            // `@@A1:A3` is `@A1:A3`
+            let added = intersect(&mut child, context);
+            *node = child;
+            return added;
+        }
+        let added = intersect_inside(&mut child, context);
+        if !is_intersected(&child, context) {
+            // Not an automatic operator: it is left as it was written
+            return false;
+        }
+        *node = Node::ImplicitIntersection {
+            automatic: true,
+            child: Box::new(child),
+        };
+        return added;
+    }
+    // Ranges inside are intersected first, so that `A1:A3+{1,2}` intersects
+    // `A1:A3` with the row, as legacy Excel does.
+    let added = intersect_inside(node, context);
+    if !is_intersected(node, context) {
+        return added;
+    }
+    *node = Node::ImplicitIntersection {
+        automatic: true,
+        child: Box::new(node.clone()),
+    };
+    // A name that is not defined is an error with or without the operator
+    let is_undefined_name = matches!(
+        node,
+        Node::ImplicitIntersection { child, .. }
+            if matches!(**child, Node::NamedVariableKind { .. })
+    );
+    added || !is_undefined_name
+}
+
+/// Adds the operators to the operands or the arguments of `node`, but not to
+/// `node` itself. Returns the same as [`intersect`].
+fn intersect_inside(node: &mut Node, context: Context) -> bool {
     match node {
+        Node::UnaryKind { right, .. } => intersect(right, context.of_operands()),
+        Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right, .. }
+        | Node::CompareKind { left, right, .. } => {
+            let added_left = intersect(left, context.of_operands());
+            let added_right = intersect(right, context.of_operands());
+            added_left || added_right
+        }
+        Node::FunctionKind { kind, args } => {
+            let signature = get_function_args_signature(kind, args.len());
+            let mut added = false;
+            for (arg, arg_signature) in args.iter_mut().zip(&signature) {
+                let arg_context = context.of_argument(arg_signature, arg);
+                added |= intersect(arg, arg_context);
+            }
+            added
+        }
         Node::BooleanKind(_)
         | Node::NumberKind(_)
         | Node::StringKind(_)
@@ -111,145 +213,54 @@ fn add_implicit_intersection_to_ranges(node: &mut Node, add: bool) {
         | Node::NamedFunctionKind { .. }
         | Node::ArrayKind(_)
         | Node::ReferenceKind { .. }
+        | Node::RangeKind { .. }
+        | Node::OpRangeKind { .. }
+        | Node::OpIntersectKind { .. }
+        | Node::OpUnionKind(_)
+        | Node::SpillRangeOperator { .. }
+        | Node::ImplicitIntersection { .. }
+        | Node::DefinedNameKind { .. }
+        | Node::NamedVariableKind { .. }
+        | Node::TableNameKind(_)
         | Node::LambdaDefKind { .. }
-        | Node::LambdaCallKind { .. } => {}
-        Node::ImplicitIntersection { child, .. } => {
-            // We need to check whether the II can be automatic or not
-            let mut new_node = child.as_ref().clone();
-            add_implicit_intersection(&mut new_node, add);
-            if matches!(&new_node, Node::ImplicitIntersection { .. }) {
-                *node = new_node
-            }
-        }
+        | Node::LambdaCallKind { .. } => false,
+    }
+}
+
+/// Whether the result of `node` itself, once its operands and arguments have
+/// their operators, is intersected in `context`.
+fn is_intersected(node: &Node, context: Context) -> bool {
+    if !context.intersects() {
+        return false;
+    }
+    match node {
         // A spill reference (A1#) is a range: in a scalar context it is
-        // intersected with the formula's row/column, like A1:A3.
-        Node::SpillRangeOperator { .. } => {
-            if add {
-                *node = Node::ImplicitIntersection {
-                    automatic: true,
-                    child: Box::new(node.clone()),
-                };
-            }
-        }
-        Node::RangeKind {
-            row1,
-            column1,
-            row2,
-            column2,
-            sheet_name,
-            sheet_index,
-            absolute_row1,
-            absolute_column1,
-            absolute_row2,
-            absolute_column2,
-        } => {
-            if add {
-                *node = Node::ImplicitIntersection {
-                    automatic: true,
-                    child: Box::new(Node::RangeKind {
-                        sheet_name: sheet_name.clone(),
-                        sheet_index: *sheet_index,
-                        absolute_row1: *absolute_row1,
-                        absolute_column1: *absolute_column1,
-                        row1: *row1,
-                        column1: *column1,
-                        absolute_row2: *absolute_row2,
-                        absolute_column2: *absolute_column2,
-                        row2: *row2,
-                        column2: *column2,
-                    }),
-                };
-            }
-        }
-        Node::OpRangeKind { left, right } => {
-            if add {
-                *node = Node::ImplicitIntersection {
-                    automatic: true,
-                    child: Box::new(Node::OpRangeKind {
-                        left: left.clone(),
-                        right: right.clone(),
-                    }),
-                }
-            }
-        }
-        // What two references share is a range like any other
-        Node::OpIntersectKind { .. } => {
-            if add {
-                *node = Node::ImplicitIntersection {
-                    automatic: true,
-                    child: Box::new(node.clone()),
-                }
-            }
-        }
+        // intersected with the formula's row/column, like A1:A3. So is what
+        // two references share.
+        Node::SpillRangeOperator { .. }
+        | Node::RangeKind { .. }
+        | Node::OpRangeKind { .. }
+        | Node::OpIntersectKind { .. } => true,
         // A union is not a range: it has no cell to intersect with. It only
         // means something to the function it is an argument of.
-        Node::OpUnionKind(_) => {}
-
-        // operations
-        Node::UnaryKind { right, .. } => add_implicit_intersection(right, add),
-        Node::OpConcatenateKind { left, right }
-        | Node::OpSumKind { left, right, .. }
-        | Node::OpProductKind { left, right, .. }
-        | Node::OpPowerKind { left, right, .. }
-        | Node::CompareKind { left, right, .. } => {
-            add_implicit_intersection(left, add);
-            add_implicit_intersection(right, add);
-        }
-
-        Node::DefinedNameKind { formula, .. } => {
-            // Not all defined names deserve the II operator
-            // For instance =Sheet1!A1 doesn't need to be intersected
-            if add && is_range_reference(formula) {
-                *node = Node::ImplicitIntersection {
-                    automatic: true,
-                    child: Box::new(node.clone()),
-                }
+        Node::OpUnionKind(_) => false,
+        // Not all defined names deserve the II operator
+        // For instance =Sheet1!A1 doesn't need to be intersected
+        Node::DefinedNameKind { formula, .. } => is_range_reference(formula),
+        Node::NamedVariableKind { .. } => context == Context::Cell,
+        // There are some function that will never add an automatic II:
+        Node::FunctionKind {
+            kind: Function::Let | Function::Lambda,
+            ..
+        } => false,
+        _ => match run_static_analysis_on_node(node) {
+            StaticResult::Range(_, _) | StaticResult::Unknown => {
+                matches!(node, Node::FunctionKind { .. })
             }
-        }
-        Node::NamedVariableKind { name, id } => {
-            if add {
-                *node = Node::ImplicitIntersection {
-                    automatic: true,
-                    child: Box::new(Node::NamedVariableKind {
-                        name: name.clone(),
-                        id: *id,
-                    }),
-                }
-            }
-        }
-        Node::TableNameKind(_) => {
-            // noop for now
-        }
-        Node::FunctionKind { kind, args } => {
-            let arg_count = args.len();
-            let signature = get_function_args_signature(kind, arg_count);
-            for index in 0..arg_count {
-                let intersect = match signature[index] {
-                    Signature::Scalar => matches!(
-                        run_static_analysis_on_node(&args[index]),
-                        StaticResult::Range(_, _) | StaticResult::Unknown
-                    ),
-                    Signature::ScalarReference => is_reference(&args[index]),
-                    Signature::Vector | Signature::Error => false,
-                };
-                add_implicit_intersection(&mut args[index], intersect);
-            }
-            // There are some function that will never add an automatic II:
-            let new_function = matches!(kind, Function::Let | Function::Lambda);
-            if !new_function
-                && add
-                && matches!(
-                    run_static_analysis_on_node(node),
-                    StaticResult::Range(_, _) | StaticResult::Unknown
-                )
-            {
-                *node = Node::ImplicitIntersection {
-                    automatic: true,
-                    child: Box::new(node.clone()),
-                }
-            }
-        }
-    };
+            StaticResult::Array(rows, columns) => context == Context::Cell && rows * columns > 1,
+            StaticResult::Scalar => false,
+        },
+    }
 }
 
 /// Inverse of [`add_implicit_intersection`], used when exporting to Excel.
@@ -261,16 +272,19 @@ fn add_implicit_intersection_to_ranges(node: &mut Node, add: bool) {
 ///
 /// That decision depends on the *context* of the operator, exactly like
 /// `add_implicit_intersection`: an `@` is redundant only in a position that
-/// expects a scalar (`add == true`). Crucially, an `@` sitting in a `Vector`
+/// expects a single value. Crucially, an `@` sitting in a `Vector`
 /// argument of a function such as `SUM` is **not** redundant: on import no
 /// automatic intersection is added there, so dropping it would change the result
 /// (e.g. `SUM(A1,B1,@J:J)` would become `SUM(A1,B1,J:J)`, scanning the whole
 /// column). This pass removes only the redundant operators, leaving the rest to
 /// be stringified as `_xlfn.SINGLE`.
 ///
-/// `add` mirrors the flag in `add_implicit_intersection` and must start `true`
-/// (a formula is evaluated in a scalar context).
-pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
+/// The node has to be the formula of a cell.
+pub fn remove_redundant_implicit_intersection(node: &mut Node) {
+    remove_redundant(node, Context::Cell);
+}
+
+fn remove_redundant(node: &mut Node, context: Context) {
     match node {
         // Leaves and nodes that never contain a nested implicit intersection.
         Node::BooleanKind(_)
@@ -294,52 +308,41 @@ pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
         | Node::LambdaDefKind { .. }
         | Node::LambdaCallKind { .. } => {}
         Node::ImplicitIntersection { child, .. } => {
-            if add {
-                // Would `add_implicit_intersection` re-insert this operator on
-                // import? Probe the child in a scalar context to find out.
-                let mut probe = child.as_ref().clone();
-                add_implicit_intersection(&mut probe, true);
-                if matches!(probe, Node::ImplicitIntersection { .. }) {
-                    // Redundant: drop the operator and keep cleaning the child.
-                    // The child is still in the same (scalar) context, so recurse
-                    // with `add` to also remove any nested redundant operators.
-                    let mut inner = child.as_ref().clone();
-                    remove_redundant_implicit_intersection(&mut inner, add);
-                    *node = inner;
-                    return;
-                }
+            // Would `add_implicit_intersection` re-insert this operator on
+            // import? Probe the child in the same context to find out.
+            let mut probe = child.as_ref().clone();
+            intersect(&mut probe, context);
+            if matches!(probe, Node::ImplicitIntersection { .. }) {
+                // Redundant: drop the operator and keep cleaning the child.
+                // The child is still in the same context, so any nested
+                // redundant operator is removed too.
+                let mut inner = child.as_ref().clone();
+                remove_redundant(&mut inner, context);
+                *node = inner;
             }
-            // Meaningful operator: keep it, but still clean any nested ones.
-            remove_redundant_implicit_intersection(child, false);
+            // Otherwise it is meaningful and it is kept as it is: nothing is
+            // added inside an explicit operator on import.
         }
-        Node::SpillRangeOperator { child } => {
-            remove_redundant_implicit_intersection(child, add);
-        }
-        Node::UnaryKind { right, .. } => remove_redundant_implicit_intersection(right, add),
+        Node::SpillRangeOperator { child } => remove_redundant(child, context),
+        Node::UnaryKind { right, .. } => remove_redundant(right, context.of_operands()),
         Node::OpConcatenateKind { left, right }
         | Node::OpSumKind { left, right, .. }
         | Node::OpProductKind { left, right, .. }
         | Node::OpPowerKind { left, right, .. }
         | Node::CompareKind { left, right, .. } => {
-            remove_redundant_implicit_intersection(left, add);
-            remove_redundant_implicit_intersection(right, add);
+            remove_redundant(left, context.of_operands());
+            remove_redundant(right, context.of_operands());
         }
         Node::FunctionKind { kind, args } => {
-            let arg_count = args.len();
-            let signature = get_function_args_signature(kind, arg_count);
-            for index in 0..arg_count {
-                // Scalar arguments are an intersecting context; vector arguments
-                // (ranges/arrays) are not. An argument that only intersects
-                // references is one if what is intersected is a reference.
-                let child_add = match signature[index] {
-                    Signature::Scalar => true,
-                    Signature::ScalarReference => matches!(
-                        &args[index],
-                        Node::ImplicitIntersection { child, .. } if is_reference(child)
-                    ),
-                    Signature::Vector | Signature::Error => false,
+            let signature = get_function_args_signature(kind, args.len());
+            for (arg, arg_signature) in args.iter_mut().zip(&signature) {
+                // The import sees the argument without the operator
+                let written = match arg {
+                    Node::ImplicitIntersection { child, .. } => child,
+                    _ => &*arg,
                 };
-                remove_redundant_implicit_intersection(&mut args[index], child_add);
+                let arg_context = context.of_argument(arg_signature, written);
+                remove_redundant(arg, arg_context);
             }
         }
     };
@@ -614,7 +617,23 @@ fn static_analysis_index(args: &[Node]) -> StaticResult {
 #[derive(Clone)]
 enum Signature {
     Scalar,
+    // Takes a range as it is, but the ranges of a calculation are intersected:
+    // SUM(A1:A3*2) is SUM(@A1:A3*2) if it is not an array formula.
     Vector,
+    // Always calculated as an array, even if it is not an array formula:
+    // SUMPRODUCT(A1:A3*2)
+    Array,
+    // A `Scalar` that is not calculated as an array inside of an `Array`:
+    // SUMPRODUCT(IF(A1:A3>1,1)) is SUMPRODUCT(IF(@A1:A3>1,1))
+    SingleValue,
+    // What IF gives back. A range is intersected if the IF is in a place that
+    // expects a scalar: SUM(IF(A1,B1:B3)) but SIN(IF(A1,@B1:B3)).
+    // A calculation is never done as an array, not even inside of an `Array`:
+    // SUMPRODUCT(IF(A1,B1:B3*2)) is SUMPRODUCT(IF(A1,@B1:B3*2))
+    Branch,
+    // What CHOOSE gives back. Like `Branch`, but a range is never intersected:
+    // SIN(@CHOOSE(1,B1:B3))
+    Choice,
     // A reference is intersected, like in a `Scalar`. Any other array is left
     // alone, like in a `Vector`: the function works it out element by element.
     ScalarReference,
@@ -658,7 +677,7 @@ fn args_signature_lambda(arg_count: usize) -> Vec<Signature> {
     }
     // All parameter names are Scalar; the final body argument is Vector.
     let mut sig = vec![Signature::Scalar; arg_count];
-    sig[arg_count - 1] = Signature::Vector;
+    sig[arg_count - 1] = Signature::Array;
     sig
 }
 
@@ -674,7 +693,7 @@ fn args_signature_let(arg_count: usize) -> Vec<Signature> {
             // Even indices (except last) are name declarations — Scalar is fine since
             // they are never actually evaluated as range expressions.
             if i % 2 == 1 || i == arg_count - 1 {
-                Signature::Vector
+                Signature::Array
             } else {
                 Signature::Scalar
             }
@@ -684,10 +703,28 @@ fn args_signature_let(arg_count: usize) -> Vec<Signature> {
 
 fn args_signature_arraytotext(arg_count: usize) -> Vec<Signature> {
     match arg_count {
-        1 => vec![Signature::Vector],
-        2 => vec![Signature::Vector, Signature::Scalar],
+        1 => vec![Signature::Array],
+        2 => vec![Signature::Array, Signature::Scalar],
         _ => vec![Signature::Error; arg_count],
     }
+}
+
+fn args_signature_one_array(arg_count: usize) -> Vec<Signature> {
+    if arg_count == 1 {
+        vec![Signature::Array]
+    } else {
+        vec![Signature::Error; arg_count]
+    }
+}
+
+// IF(condition, value_if_true, [value_if_false])
+fn args_signature_if(arg_count: usize) -> Vec<Signature> {
+    if !(2..=3).contains(&arg_count) {
+        return vec![Signature::Error; arg_count];
+    }
+    let mut result = vec![Signature::Branch; arg_count];
+    result[0] = Signature::SingleValue;
+    result
 }
 
 fn args_signature_one_vector(arg_count: usize) -> Vec<Signature> {
@@ -756,12 +793,12 @@ fn args_signature_hlookup(arg_count: usize) -> Vec<Signature> {
 
 fn args_signature_index(arg_count: usize) -> Vec<Signature> {
     if arg_count == 2 {
-        vec![Signature::Vector, Signature::Scalar]
+        vec![Signature::Array, Signature::Scalar]
     } else if arg_count == 3 {
-        vec![Signature::Vector, Signature::Scalar, Signature::Scalar]
+        vec![Signature::Array, Signature::Scalar, Signature::Scalar]
     } else if arg_count == 4 {
         vec![
-            Signature::Vector,
+            Signature::Array,
             Signature::Scalar,
             Signature::Scalar,
             Signature::Scalar,
@@ -773,9 +810,9 @@ fn args_signature_index(arg_count: usize) -> Vec<Signature> {
 
 fn args_signature_lookup(arg_count: usize) -> Vec<Signature> {
     if arg_count == 2 {
-        vec![Signature::Vector, Signature::Vector]
+        vec![Signature::Vector, Signature::Array]
     } else if arg_count == 3 {
-        vec![Signature::Vector, Signature::Vector, Signature::Vector]
+        vec![Signature::Vector, Signature::Array, Signature::Array]
     } else {
         vec![Signature::Error; arg_count]
     }
@@ -840,9 +877,9 @@ fn args_signature_xlookup(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
-    result[1] = Signature::Vector;
-    result[2] = Signature::Vector;
+    result[0] = Signature::Array;
+    result[1] = Signature::Array;
+    result[2] = Signature::Array;
     result
 }
 
@@ -851,7 +888,7 @@ fn args_signature_sort(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
+    result[0] = Signature::Array;
     result
 }
 
@@ -863,10 +900,10 @@ fn args_signature_sortby(arg_count: usize) -> Vec<Signature> {
     // arg[0] = array (Vector), arg[1] = by_array1 (Vector),
     // optional arg[2] = sort_order1 (Scalar), then pairs (Vector, Scalar)
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
+    result[0] = Signature::Array;
     let mut i = 1;
     while i < arg_count {
-        result[i] = Signature::Vector; // by_array
+        result[i] = Signature::Array; // by_array
         i += 2; // skip the sort_order (Scalar)
     }
     result
@@ -877,7 +914,7 @@ fn args_signature_unique(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
+    result[0] = Signature::Array;
     result
 }
 
@@ -886,8 +923,8 @@ fn args_signature_filter(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
-    result[1] = Signature::Vector;
+    result[0] = Signature::Array;
+    result[1] = Signature::Array;
     result
 }
 
@@ -910,7 +947,7 @@ fn args_signature_take(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
+    result[0] = Signature::Array;
     result
 }
 
@@ -919,7 +956,7 @@ fn args_signature_drop(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
+    result[0] = Signature::Array;
     result
 }
 
@@ -928,7 +965,7 @@ fn args_signature_tocol(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
+    result[0] = Signature::Array;
     result
 }
 
@@ -936,7 +973,7 @@ fn args_signature_bycol_byrow(arg_count: usize) -> Vec<Signature> {
     if arg_count != 2 {
         return vec![Signature::Error; arg_count];
     }
-    vec![Signature::Vector, Signature::Scalar]
+    vec![Signature::Array, Signature::Scalar]
 }
 
 fn args_signature_map(arg_count: usize) -> Vec<Signature> {
@@ -944,23 +981,23 @@ fn args_signature_map(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     // All args except the last (lambda) are Vector; the lambda is Scalar.
-    let mut result = vec![Signature::Vector; arg_count];
+    let mut result = vec![Signature::Array; arg_count];
     result[arg_count - 1] = Signature::Scalar;
     result
 }
 
 fn args_signature_reduce(arg_count: usize) -> Vec<Signature> {
     match arg_count {
-        2 => vec![Signature::Vector, Signature::Scalar],
-        3 => vec![Signature::Scalar, Signature::Vector, Signature::Scalar],
+        2 => vec![Signature::Array, Signature::Scalar],
+        3 => vec![Signature::Scalar, Signature::Array, Signature::Scalar],
         _ => vec![Signature::Error; arg_count],
     }
 }
 
 fn args_signature_scan(arg_count: usize) -> Vec<Signature> {
     match arg_count {
-        2 => vec![Signature::Vector, Signature::Scalar],
-        3 => vec![Signature::Scalar, Signature::Vector, Signature::Scalar],
+        2 => vec![Signature::Array, Signature::Scalar],
+        3 => vec![Signature::Scalar, Signature::Array, Signature::Scalar],
         _ => vec![Signature::Error; arg_count],
     }
 }
@@ -971,9 +1008,9 @@ fn args_signature_textsplit(arg_count: usize) -> Vec<Signature> {
     }
     // col_delimiter (index 1) and row_delimiter (index 2) can be arrays
     let mut result = vec![Signature::Scalar; arg_count];
-    result[1] = Signature::Vector;
+    result[1] = Signature::Array;
     if arg_count >= 3 {
-        result[2] = Signature::Vector;
+        result[2] = Signature::Array;
     }
     result
 }
@@ -1005,7 +1042,7 @@ fn args_signature_aggregate(arg_count: usize) -> Vec<Signature> {
     if arg_count < 3 {
         return vec![Signature::Error; arg_count];
     }
-    let mut result = vec![Signature::Vector; arg_count];
+    let mut result = vec![Signature::Array; arg_count];
     result[0] = Signature::Scalar;
     result[1] = Signature::Scalar;
     result
@@ -1024,9 +1061,9 @@ fn args_signature_irr(arg_count: usize) -> Vec<Signature> {
     if arg_count > 2 {
         vec![Signature::Error; arg_count]
     } else if arg_count == 1 {
-        vec![Signature::Vector]
+        vec![Signature::Array]
     } else {
-        vec![Signature::Vector, Signature::Scalar]
+        vec![Signature::Array, Signature::Scalar]
     }
 }
 
@@ -1044,7 +1081,7 @@ fn args_signature_mirr(arg_count: usize) -> Vec<Signature> {
     if arg_count != 3 {
         vec![Signature::Error; arg_count]
     } else {
-        vec![Signature::Vector, Signature::Scalar, Signature::Scalar]
+        vec![Signature::Array, Signature::Scalar, Signature::Scalar]
     }
 }
 
@@ -1097,7 +1134,7 @@ fn args_signature_xmatch(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[1] = Signature::Vector;
+    result[1] = Signature::Array;
     result
 }
 
@@ -1106,7 +1143,7 @@ fn args_signature_trimrange(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
+    result[0] = Signature::Array;
     result
 }
 
@@ -1121,12 +1158,13 @@ fn args_signature_choose(arg_count: usize) -> Vec<Signature> {
     // CHOOSE(index, value1, ...): the index is a scalar; the value arguments
     // pass references through untouched (Excel: SUM(CHOOSE(2, A1:A5, B1:B5))
     // sums the chosen range). In scalar context the implicit intersection is
-    // applied to the CHOOSE call itself, never to its arms.
+    // applied to the CHOOSE call itself, never to its arms. A calculation in an
+    // arm is intersected, also inside of an array function like SUMPRODUCT.
     if arg_count < 2 {
         return vec![Signature::Error; arg_count];
     }
-    let mut result = vec![Signature::Vector; arg_count];
-    result[0] = Signature::Scalar;
+    let mut result = vec![Signature::Choice; arg_count];
+    result[0] = Signature::SingleValue;
     result
 }
 
@@ -1135,7 +1173,7 @@ fn args_signature_choosecols(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
+    result[0] = Signature::Array;
     result
 }
 
@@ -1144,7 +1182,7 @@ fn args_signature_expand(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
+    result[0] = Signature::Array;
     result
 }
 
@@ -1153,7 +1191,7 @@ fn args_signature_wrapcols(arg_count: usize) -> Vec<Signature> {
         return vec![Signature::Error; arg_count];
     }
     let mut result = vec![Signature::Scalar; arg_count];
-    result[0] = Signature::Vector;
+    result[0] = Signature::Array;
     result
 }
 
@@ -1166,15 +1204,15 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
     match kind {
         Function::And => vec![Signature::Vector; arg_count],
         Function::False => args_signature_no_args(arg_count),
-        Function::If => args_signature_scalars(arg_count, 2, 1),
-        Function::Iferror => args_signature_scalars(arg_count, 2, 0),
-        Function::Ifna => args_signature_scalars(arg_count, 2, 0),
-        Function::Ifs => vec![Signature::Scalar; arg_count],
+        Function::If => args_signature_if(arg_count),
+        Function::Iferror => vec![Signature::SingleValue; arg_count],
+        Function::Ifna => vec![Signature::SingleValue; arg_count],
+        Function::Ifs => vec![Signature::SingleValue; arg_count],
         Function::Lambda => args_signature_lambda(arg_count),
         Function::Let => args_signature_let(arg_count),
         Function::Not => args_signature_scalars(arg_count, 1, 0),
         Function::Or => vec![Signature::Vector; arg_count],
-        Function::Switch => vec![Signature::Scalar; arg_count],
+        Function::Switch => vec![Signature::SingleValue; arg_count],
         Function::True => args_signature_no_args(arg_count),
         Function::Xor => vec![Signature::Vector; arg_count],
         Function::Abs => args_signature_scalars(arg_count, 1, 0),
@@ -1187,7 +1225,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Atanh => args_signature_scalars(arg_count, 1, 0),
         Function::Choose => args_signature_choose(arg_count),
         Function::Column => args_signature_row(arg_count),
-        Function::Columns => args_signature_one_vector(arg_count),
+        Function::Columns => args_signature_one_array(arg_count),
         Function::Ln => args_signature_scalars(arg_count, 1, 0),
         Function::Log => args_signature_scalars(arg_count, 1, 1),
         Function::Log10 => args_signature_scalars(arg_count, 1, 0),
@@ -1233,7 +1271,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Chooserows => args_signature_choosecols(arg_count),
         Function::Expand => args_signature_expand(arg_count),
         Function::Hlookup => args_signature_hlookup(arg_count),
-        Function::Hstack => vec![Signature::Vector; arg_count],
+        Function::Hstack => vec![Signature::Array; arg_count],
         Function::Hyperlink => args_signature_scalars(arg_count, 1, 1),
         Function::Index => args_signature_index(arg_count),
         Function::Indirect => args_signature_scalars(arg_count, 1, 1),
@@ -1242,9 +1280,9 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Offset => args_signature_offset(arg_count),
         Function::Table => args_signature_table(arg_count),
         Function::Row => args_signature_row(arg_count),
-        Function::Rows => args_signature_one_vector(arg_count),
+        Function::Rows => args_signature_one_array(arg_count),
         Function::Vlookup => args_signature_hlookup(arg_count),
-        Function::Vstack => vec![Signature::Vector; arg_count],
+        Function::Vstack => vec![Signature::Array; arg_count],
         Function::Wrapcols => args_signature_wrapcols(arg_count),
         Function::Wraprows => args_signature_wrapcols(arg_count),
         Function::Xlookup => args_signature_xlookup(arg_count),
@@ -1258,10 +1296,10 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Drop => args_signature_drop(arg_count),
         Function::Tocol => args_signature_tocol(arg_count),
         Function::Torow => args_signature_tocol(arg_count),
-        Function::Transpose => args_signature_one_vector(arg_count),
+        Function::Transpose => args_signature_one_array(arg_count),
         Function::Mmult => {
             if arg_count == 2 {
-                vec![Signature::Vector, Signature::Vector]
+                vec![Signature::Array, Signature::Array]
             } else {
                 vec![Signature::Error; arg_count]
             }
@@ -1509,8 +1547,8 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Combin => args_signature_scalars(arg_count, 2, 0),
         Function::Combina => args_signature_scalars(arg_count, 2, 0),
         Function::Sumsq => vec![Signature::Vector; arg_count],
-        Function::Mdeterm => args_signature_one_vector(arg_count),
-        Function::Minverse => args_signature_one_vector(arg_count),
+        Function::Mdeterm => args_signature_one_array(arg_count),
+        Function::Minverse => args_signature_one_array(arg_count),
         Function::Munit => args_signature_scalars(arg_count, 1, 0),
         Function::Multinomial => vec![Signature::Vector; arg_count],
         Function::Seriessum => {
@@ -1525,10 +1563,10 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
                 vec![Signature::Error; arg_count]
             }
         }
-        Function::Sumproduct => vec![Signature::Vector; arg_count],
+        Function::Sumproduct => vec![Signature::Array; arg_count],
         Function::Percentof => {
             if arg_count == 2 {
-                vec![Signature::Vector, Signature::Vector]
+                vec![Signature::Array, Signature::Array]
             } else {
                 vec![Signature::Error; arg_count]
             }
@@ -1560,7 +1598,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::ChisqInvRT => args_signature_scalars(arg_count, 2, 0),
         Function::ChisqTest => {
             if arg_count == 2 {
-                vec![Signature::Vector, Signature::Vector]
+                vec![Signature::Array, Signature::Array]
             } else {
                 vec![Signature::Error; arg_count]
             }
@@ -1569,14 +1607,14 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::ConfidenceT => args_signature_scalars(arg_count, 3, 0),
         Function::CovarianceP => {
             if arg_count == 2 {
-                vec![Signature::Vector, Signature::Vector]
+                vec![Signature::Array, Signature::Array]
             } else {
                 vec![Signature::Error; arg_count]
             }
         }
         Function::CovarianceS => {
             if arg_count == 2 {
-                vec![Signature::Vector, Signature::Vector]
+                vec![Signature::Array, Signature::Array]
             } else {
                 vec![Signature::Error; arg_count]
             }
@@ -1587,7 +1625,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::FDistRT => args_signature_scalars(arg_count, 3, 0),
         Function::FInv => args_signature_scalars(arg_count, 3, 0),
         Function::FInvRT => args_signature_scalars(arg_count, 3, 0),
-        Function::FTest => vec![Signature::Vector; 2],
+        Function::FTest => vec![Signature::Array; 2],
         Function::Fisher => args_signature_scalars(arg_count, 1, 0),
         Function::FisherInv => args_signature_scalars(arg_count, 1, 0),
         Function::Gamma => args_signature_scalars(arg_count, 1, 0),
@@ -1605,7 +1643,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::NormSInv => args_signature_scalars(arg_count, 1, 0),
         Function::Pearson => {
             if arg_count == 2 {
-                vec![Signature::Vector, Signature::Vector]
+                vec![Signature::Array, Signature::Array]
             } else {
                 vec![Signature::Error; arg_count]
             }
@@ -1626,8 +1664,8 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::TTest => {
             if arg_count == 4 {
                 vec![
-                    Signature::Vector,
-                    Signature::Vector,
+                    Signature::Array,
+                    Signature::Array,
                     Signature::Scalar,
                     Signature::Scalar,
                 ]
@@ -1663,7 +1701,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::ChiInvCompat => args_signature_scalars(arg_count, 2, 0),
         Function::ChiTestCompat => {
             if arg_count == 2 {
-                vec![Signature::Vector, Signature::Vector]
+                vec![Signature::Array, Signature::Array]
             } else {
                 vec![Signature::Error; arg_count]
             }
@@ -1671,7 +1709,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::ConfidenceCompat => args_signature_scalars(arg_count, 3, 0),
         Function::CovarCompat => {
             if arg_count == 2 {
-                vec![Signature::Vector, Signature::Vector]
+                vec![Signature::Array, Signature::Array]
             } else {
                 vec![Signature::Error; arg_count]
             }
@@ -1680,11 +1718,11 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::ExponDistCompat => args_signature_scalars(arg_count, 3, 0),
         Function::FDistCompat => args_signature_scalars(arg_count, 3, 0),
         Function::FInvCompat => args_signature_scalars(arg_count, 3, 0),
-        Function::FTestCompat => vec![Signature::Vector; 2],
+        Function::FTestCompat => vec![Signature::Array; 2],
         Function::GammaDistCompat => args_signature_scalars(arg_count, 4, 0),
         Function::GammaInvCompat => args_signature_scalars(arg_count, 3, 0),
         Function::LoginvCompat => args_signature_scalars(arg_count, 3, 0),
-        Function::ModeCompat => vec![Signature::Vector; arg_count],
+        Function::ModeCompat => vec![Signature::Array; arg_count],
         Function::NormDistCompat => args_signature_scalars(arg_count, 4, 0),
         Function::NormInvCompat => args_signature_scalars(arg_count, 3, 0),
         Function::NormSInvCompat => args_signature_scalars(arg_count, 1, 0),
@@ -1718,8 +1756,8 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::TTestCompat => {
             if arg_count == 4 {
                 vec![
-                    Signature::Vector,
-                    Signature::Vector,
+                    Signature::Array,
+                    Signature::Array,
                     Signature::Scalar,
                     Signature::Scalar,
                 ]
@@ -1739,47 +1777,47 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
                 vec![Signature::Error; arg_count]
             }
         }
-        Function::Sumx2my2 => vec![Signature::Vector; 2],
-        Function::Sumx2py2 => vec![Signature::Vector; 2],
-        Function::Sumxmy2 => vec![Signature::Vector; 2],
-        Function::Correl => vec![Signature::Vector; 2],
-        Function::Rsq => vec![Signature::Vector; 2],
-        Function::Intercept => vec![Signature::Vector; 2],
-        Function::Slope => vec![Signature::Vector; 2],
-        Function::Steyx => vec![Signature::Vector; 2],
+        Function::Sumx2my2 => vec![Signature::Array; 2],
+        Function::Sumx2py2 => vec![Signature::Array; 2],
+        Function::Sumxmy2 => vec![Signature::Array; 2],
+        Function::Correl => vec![Signature::Array; 2],
+        Function::Rsq => vec![Signature::Array; 2],
+        Function::Intercept => vec![Signature::Array; 2],
+        Function::Slope => vec![Signature::Array; 2],
+        Function::Steyx => vec![Signature::Array; 2],
         Function::Forecast | Function::ForecastLinear => {
-            vec![Signature::Scalar, Signature::Vector, Signature::Vector]
+            vec![Signature::Scalar, Signature::Array, Signature::Array]
         }
         Function::ForecastEts
         | Function::ForecastEtsConfint
         | Function::ForecastEtsSeasonality
-        | Function::ForecastEtsStat => vec![Signature::Vector; arg_count],
-        Function::Frequency => vec![Signature::Vector, Signature::Vector],
+        | Function::ForecastEtsStat => vec![Signature::Array; arg_count],
+        Function::Frequency => vec![Signature::Array, Signature::Array],
         Function::Growth | Function::Trend => match arg_count {
-            1 => vec![Signature::Vector],
-            2 => vec![Signature::Vector, Signature::Vector],
-            3 => vec![Signature::Vector, Signature::Vector, Signature::Vector],
+            1 => vec![Signature::Array],
+            2 => vec![Signature::Array, Signature::Array],
+            3 => vec![Signature::Array, Signature::Array, Signature::Array],
             4 => vec![
-                Signature::Vector,
-                Signature::Vector,
-                Signature::Vector,
+                Signature::Array,
+                Signature::Array,
+                Signature::Array,
                 Signature::Scalar,
             ],
             _ => vec![Signature::Error; arg_count],
         },
         Function::Linest | Function::Logest => match arg_count {
-            1 => vec![Signature::Vector],
-            2 => vec![Signature::Vector, Signature::Vector],
-            3 => vec![Signature::Vector, Signature::Vector, Signature::Scalar],
+            1 => vec![Signature::Array],
+            2 => vec![Signature::Array, Signature::Array],
+            3 => vec![Signature::Array, Signature::Array, Signature::Scalar],
             4 => vec![
-                Signature::Vector,
-                Signature::Vector,
+                Signature::Array,
+                Signature::Array,
                 Signature::Scalar,
                 Signature::Scalar,
             ],
             _ => vec![Signature::Error; arg_count],
         },
-        Function::ModeMult | Function::ModeSingl => vec![Signature::Vector; arg_count],
+        Function::ModeMult | Function::ModeSingl => vec![Signature::Array; arg_count],
         Function::PercentileExc | Function::PercentileInc => {
             vec![Signature::Vector, Signature::Scalar]
         }
@@ -1788,10 +1826,10 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         }
         Function::Permut | Function::Permutationa => vec![Signature::Scalar; 2],
         Function::Prob => match arg_count {
-            3 => vec![Signature::Vector, Signature::Vector, Signature::Scalar],
+            3 => vec![Signature::Array, Signature::Array, Signature::Scalar],
             4 => vec![
-                Signature::Vector,
-                Signature::Vector,
+                Signature::Array,
+                Signature::Array,
                 Signature::Scalar,
                 Signature::Scalar,
             ],

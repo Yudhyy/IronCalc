@@ -130,7 +130,7 @@ fn excel_string(node: &Node, context: &CellReferenceRC, is_array_formula: bool) 
     // stringifying. See `remove_redundant_implicit_intersection`.
     let mut node = node.clone();
     if !is_array_formula {
-        remove_redundant_implicit_intersection(&mut node, true);
+        remove_redundant_implicit_intersection(&mut node);
     }
     prefix_bound_variables(&mut node, &mut Vec::new());
     stringify(

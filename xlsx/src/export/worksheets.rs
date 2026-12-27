@@ -26,7 +26,7 @@ use itertools::Itertools;
 use ironcalc_base::{
     expressions::{
         parser::{
-            static_analysis::StaticResult,
+            static_analysis::{needs_array_formula, StaticResult},
             stringify::{to_excel_array_formula_string, to_excel_string},
             Node,
         },
@@ -267,6 +267,25 @@ fn data_table_input_attributes(input: &DataTableInput, n: &str) -> String {
     }
 }
 
+/// The cell to write for `cell`, if it is not `cell` itself. A formula like
+/// `SUM(A1:A3*B1:B3)` is a normal formula in IronCalc, but in a file it would be
+/// read, by Excel and by the import, as `SUM(@A1:A3*@B1:B3)`. Excel writes it as
+/// a dynamic array formula of one cell, and so do we.
+fn as_array_formula(cell: &Cell, needs_array: &[bool]) -> Option<Cell> {
+    match cell {
+        Cell::CellFormula { f, s, v } if needs_array.get(*f as usize) == Some(&true) => {
+            Some(Cell::ArrayFormula {
+                f: *f,
+                s: *s,
+                r: (1, 1),
+                kind: ArrayKind::Dynamic,
+                v: v.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
 // IronCalc does not know the size of the window the file will be opened in.
 // A selected cell further than this from the top left corner is scrolled into
 // view (it becomes the top left cell) when exporting.
@@ -314,6 +333,11 @@ pub(crate) fn get_worksheet_xml(
         row_style_dict.insert(row.r, row.clone());
     }
 
+    let needs_array: Vec<bool> = parsed_formulas
+        .iter()
+        .map(|(node, _)| needs_array_formula(node))
+        .collect();
+
     // A row with no cells is still written when it has a height or is hidden.
     let mut row_indices = worksheet.sheet_data.rows();
     row_indices.extend(row_style_dict.keys());
@@ -324,7 +348,8 @@ pub(crate) fn get_worksheet_xml(
         for (column_index, cell) in worksheet.sheet_data.cells_in_row(row_index) {
             let column_name = number_to_column(column_index).unwrap();
             let cell_name = format!("{column_name}{row_index}");
-            match &*cell {
+            let array_formula = as_array_formula(&cell, &needs_array);
+            match array_formula.as_ref().unwrap_or(&*cell) {
                 Cell::EmptyCell { s } => {
                     // they only hold the style
                     let style = get_cell_style_attribute(*s);

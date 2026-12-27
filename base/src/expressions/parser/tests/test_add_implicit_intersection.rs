@@ -8,7 +8,7 @@ use crate::expressions::{
     types::CellReferenceRC,
 };
 
-use crate::expressions::parser::static_analysis::add_implicit_intersection;
+use crate::expressions::parser::static_analysis::{add_implicit_intersection, needs_array_formula};
 
 #[test]
 fn simple_test() {
@@ -116,5 +116,120 @@ fn simple_test() {
         assert_eq!(r, expected);
         let excel_formula = to_excel_string(&t, &cell_reference);
         assert_eq!(excel_formula, formula);
+    }
+}
+
+fn check_import(cases: &[(&str, &str)]) {
+    let mut parser = new_parser(vec!["Sheet1".to_string()], vec![], HashMap::new());
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 1,
+        column: 1,
+    };
+    for (formula, expected) in cases {
+        let mut t = parser.parse(formula, &cell_reference);
+        add_implicit_intersection(&mut t, true);
+        assert_eq!(&to_english_localized_string(&t, &cell_reference), expected);
+        // Excel adds the same operators, so none of them is written
+        assert_eq!(&to_excel_string(&t, &cell_reference), formula);
+    }
+}
+
+// SUM takes a range as it is, but not the ranges of a calculation
+// (see IMPLICIT_INTERSECTION_issue_2041.xlsx, saved by Excel)
+#[test]
+fn calculations_in_reference_arguments_are_intersected() {
+    check_import(&[
+        ("SUM(IF(A1:A3>1,B1:B3))", "SUM(IF(@A1:A3>1,B1:B3))"),
+        ("SUM(A1:A3*B1:B3)", "SUM(@A1:A3*@B1:B3)"),
+        ("MAX(IF(A1:A3<3,B1:B3))", "MAX(IF(@A1:A3<3,B1:B3))"),
+        ("SUM(-A1:A3)", "SUM(-@A1:A3)"),
+        ("SUM(A1:A3,B1:B3*2)", "SUM(A1:A3,@B1:B3*2)"),
+        ("MAX(ABS(A1:A3-B1:B3))", "MAX(ABS(@A1:A3-@B1:B3))"),
+        ("SUM(A1:A3*{1,2})", "SUM(@A1:A3*{1,2})"),
+        ("SIN(A1:A3+1)", "SIN(@A1:A3+1)"),
+        ("MATCH(1,A1:A3*B1:B3,0)", "MATCH(1,@A1:A3*@B1:B3,0)"),
+        // the branches of IF are intersected where a single value is expected
+        ("IF(A1:A3>1,B1:B3)", "IF(@A1:A3>1,@B1:B3)"),
+        ("SUM(IF(A1:A3>1,B1:B3)*2)", "SUM(IF(@A1:A3>1,@B1:B3)*2)"),
+    ]);
+}
+
+// Nothing is intersected in the arguments that Excel always evaluates as arrays
+#[test]
+fn array_arguments_are_not_intersected() {
+    check_import(&[
+        ("SUMPRODUCT((A1:A3>1)*B1:B3)", "SUMPRODUCT((A1:A3>1)*B1:B3)"),
+        ("SUMPRODUCT(LEN(A1:A3))", "SUMPRODUCT(LEN(A1:A3))"),
+        (
+            "SUMPRODUCT(1/COUNTIF(A1:A3,A1:A3))",
+            "SUMPRODUCT(1/COUNTIF(A1:A3,A1:A3))",
+        ),
+        (
+            "SUMPRODUCT(MAX(A1:A3*B1:B3))",
+            "SUMPRODUCT(MAX(A1:A3*B1:B3))",
+        ),
+        ("LOOKUP(2,1/(A1:A3>1),B1:B3)", "LOOKUP(2,1/(A1:A3>1),B1:B3)"),
+        (
+            "MATCH(1,INDEX((A1:A3=1)*(B1:B3=2),0),0)",
+            "MATCH(1,INDEX((A1:A3=1)*(B1:B3=2),0),0)",
+        ),
+        // but IF is not calculated as an array: its condition is a single value
+        // and its branches take a range as it is, but not a calculation
+        (
+            "SUMPRODUCT(IF(A1:A3>1,B1:B3))",
+            "SUMPRODUCT(IF(@A1:A3>1,B1:B3))",
+        ),
+        (
+            "SUMPRODUCT(IF(A1>0,B1:B3*2))",
+            "SUMPRODUCT(IF(A1>0,@B1:B3*2))",
+        ),
+        (
+            "SUMPRODUCT(IF(A1>0,B1:B3,A1:A3*2)*A1:A3)",
+            "SUMPRODUCT(IF(A1>0,B1:B3,@A1:A3*2)*A1:A3)",
+        ),
+        // and neither is CHOOSE
+        (
+            "SUMPRODUCT(CHOOSE(1,B1:B3*2))",
+            "SUMPRODUCT(CHOOSE(1,@B1:B3*2))",
+        ),
+        (
+            "SUMPRODUCT(CHOOSE(1,B1:B3,A1:A3*2)*A1:A3)",
+            "SUMPRODUCT(CHOOSE(1,B1:B3,@A1:A3*2)*A1:A3)",
+        ),
+    ]);
+}
+
+#[test]
+fn formulas_that_need_an_array_formula() {
+    let mut parser = new_parser(vec!["Sheet1".to_string()], vec![], HashMap::new());
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 1,
+        column: 1,
+    };
+    let cases = [
+        ("SUM(A1:A3*B1:B3)", true),
+        ("SUM(IF(A1:A3>1,B1:B3))", true),
+        ("SUM(@A1:A3*B1:B3)", true),
+        ("SUM(@A1:A3*@B1:B3)", false),
+        ("SUM(IF(@A1:A3>1,B1:B3))", false),
+        ("SUM(A1:A3)*2", false),
+        ("SUMPRODUCT(A1:A3*B1:B3)", false),
+        ("SUMPRODUCT(IF(A1>0,B1:B3*2))", true),
+        ("SUMPRODUCT(IF(A1>0,@B1:B3*2))", false),
+        ("SUMPRODUCT(IF(A1>0,B1:B3))", false),
+        ("SUMPRODUCT(CHOOSE(1,B1:B3*2))", true),
+        ("SUMPRODUCT(CHOOSE(1,@B1:B3*2))", false),
+        ("SUMPRODUCT(CHOOSE(1,B1:B3))", false),
+        ("A1+B1", false),
+        ("not_a_name+1", false),
+        ("@INDEX(B1:B3,MATCH(4,A1:A3*B1:B3,0))", true),
+        ("@INDEX(B1:B3,MATCH(4,@A1:A3*@B1:B3,0))", false),
+        ("@INDEX(B1:B3,@A1:A3)", false),
+    ];
+    for (formula, expected) in cases {
+        let t = parser.parse(formula, &cell_reference);
+        assert_eq!(needs_array_formula(&t), expected, "{formula}");
     }
 }

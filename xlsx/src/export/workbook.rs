@@ -31,7 +31,9 @@
 
 use std::collections::HashMap;
 
-use ironcalc_base::expressions::parser::{new_parser_english, stringify::to_excel_string};
+use ironcalc_base::expressions::parser::{
+    new_parser_english, stringify::to_excel_array_formula_string,
+};
 use ironcalc_base::expressions::types::CellReferenceRC;
 use ironcalc_base::expressions::utils::{number_to_column, parse_reference_a1, quote_name};
 use ironcalc_base::types::{DateSystem, IterativeCalculation, SheetState, Workbook};
@@ -130,12 +132,14 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
             "".to_string()
         };
         // A formula that fails to parse stringifies back to itself unchanged.
+        // No implicit intersection is added to the formula of a name when it is
+        // read, so all of its `@` are written.
         let formula_body = defined_name
             .formula
             .strip_prefix('=')
             .unwrap_or(&defined_name.formula);
         let node = parser.parse(formula_body, &parse_context);
-        let formula = to_excel_string(&node, &parse_context);
+        let formula = to_excel_array_formula_string(&node, &parse_context);
         let formula = escape_xml(&formula);
         let hidden = if defined_name.hidden {
             " hidden=\"1\""
@@ -178,7 +182,7 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
         lambda_args.push(function.formula.clone());
         let lambda = format!("LAMBDA({})", lambda_args.join(","));
         let node = parser.parse(&lambda, &parse_context);
-        let formula = to_excel_string(&node, &parse_context);
+        let formula = to_excel_array_formula_string(&node, &parse_context);
         let formula = escape_xml(&formula);
         let comment = if function.description.is_empty() {
             "".to_string()

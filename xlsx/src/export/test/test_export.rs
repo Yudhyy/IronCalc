@@ -228,6 +228,76 @@ fn test_array_formulas_keep_implicit_intersection() {
     );
 }
 
+// A calculation on a range inside of SUM, typed in IronCalc, is written as an
+// array formula. As a normal formula it would be read as `SUM(@A1:A3*@B1:B3)`.
+#[test]
+fn test_calculations_on_ranges_round_trip() {
+    let mut model = new_empty_model();
+    for (row, a, b) in [(1, "1", "10"), (2, "2", "20"), (3, "3", "30")] {
+        model.set_user_input(0, row, 1, a.to_string()).unwrap();
+        model.set_user_input(0, row, 2, b.to_string()).unwrap();
+    }
+    // (row, column, formula, value)
+    let cases = [
+        (1, 4, "=SUM(IF(A1:A3>1,B1:B3))", "50"),
+        (2, 4, "=SUM(A1:A3*B1:B3)", "140"),
+        (3, 4, "=MAX(IF(A1:A3<3,B1:B3))", "20"),
+        (1, 5, "=SUM(IF(@A1:A3>1,B1:B3))", "0"),
+        (2, 5, "=SUM(@A1:A3*@B1:B3)", "40"),
+        (3, 5, "=MAX(IF(@A1:A3<3,B1:B3))", "0"),
+        (1, 6, "=SUMPRODUCT(LEN(B1:B3))", "6"),
+        (2, 6, "=SUM(A1:A3)*2", "12"),
+        // the `@` outside is added when the file is read, but so is one inside
+        (3, 6, "=@INDEX(B1:B3,MATCH(40,A1:A3*B1:B3,0))", "20"),
+        // IF and CHOOSE are not calculated as arrays, not even inside of SUMPRODUCT
+        (1, 7, "=SUMPRODUCT(IF(A1>0,B1:B3*2))", "120"),
+        (2, 7, "=SUMPRODUCT(IF(A1>0,@B1:B3*2))", "40"),
+        (1, 8, "=SUMPRODUCT(CHOOSE(1,B1:B3*2))", "120"),
+        (2, 8, "=SUMPRODUCT(CHOOSE(1,@B1:B3*2))", "40"),
+    ];
+    for (row, column, formula, _) in cases {
+        model
+            .set_user_input(0, row, column, formula.to_string())
+            .unwrap();
+    }
+    model.evaluate();
+
+    let temp_file_name = "temp_file_test_calculations_on_ranges.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let mut loaded = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    fs::remove_file(temp_file_name).unwrap();
+    loaded.evaluate();
+    for model in [&model, &loaded] {
+        for (row, column, formula, value) in cases {
+            assert_eq!(
+                model.get_cell_formula(0, row, column).unwrap(),
+                Some(formula.to_string())
+            );
+            assert_eq!(
+                model.get_formatted_cell_value(0, row, column).unwrap(),
+                value,
+                "{formula}"
+            );
+        }
+    }
+}
+
+// Nothing puts back the `@` of a defined name when the file is read
+#[test]
+fn test_defined_names_keep_implicit_intersection() {
+    let formula = "SUM(@Sheet1!$A$1:$A$3*2)";
+    let mut model = new_empty_model();
+    model
+        .new_defined_name(DefinedNameEntry::new("twice", formula))
+        .unwrap();
+
+    let temp_file_name = "temp_file_test_defined_names_intersection.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let loaded = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    fs::remove_file(temp_file_name).unwrap();
+    assert_eq!(loaded.workbook.defined_names[0].formula, formula);
+}
+
 #[test]
 fn test_sheets() {
     let mut model = new_empty_model();
