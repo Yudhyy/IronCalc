@@ -1,6 +1,6 @@
 [package]
 name = "wasm"
-version = "0.9.1+xacel.0.1"
+version = "0.9.1+xacel.0.2"
 authors = ["Nicolas Hatcher <nicolas@theuniverse.today>"]
 description = "IronCalc Web bindings"
 license = "MIT OR Apache-2.0"
