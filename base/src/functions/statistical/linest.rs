@@ -110,16 +110,13 @@ fn least_squares(
     let mut r_inverse = vec![vec![0.0; m]; m];
     for i in (0..m).rev() {
         let diagonal = r(pivots[i], pivots[i]);
-        // Row i only needs the rows below it, which are already done
-        let mut inverse_row = vec![0.0; m];
-        inverse_row[i] = 1.0 / diagonal;
-        for (c, value) in inverse_row.iter_mut().enumerate().skip(i + 1) {
+        r_inverse[i][i] = 1.0 / diagonal;
+        for c in i + 1..m {
             let sum: f64 = (i + 1..=c)
                 .map(|u| r(pivots[i], pivots[u]) * r_inverse[u][c])
                 .sum();
-            *value = -sum / diagonal;
+            r_inverse[i][c] = -sum / diagonal;
         }
-        r_inverse[i] = inverse_row;
     }
     let mut inverse = vec![vec![0.0; k]; k];
     for a in 0..m {
