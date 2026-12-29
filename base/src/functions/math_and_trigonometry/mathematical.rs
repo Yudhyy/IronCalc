@@ -675,28 +675,13 @@ impl<'a> Model<'a> {
         }
     }
 
-    // (number, divisor)
+    // MOD(number, divisor)
+    // If the number or the divisor are arrays it works element by element.
     pub(crate) fn fn_mod(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let value = match self.get_number(&args[0], cell) {
-            Ok(f) => f,
-            Err(s) => return s,
-        };
-        let divisor = match self.get_number(&args[1], cell) {
-            Ok(f) => f,
-            Err(s) => return s,
-        };
-        if divisor == 0.0 {
-            return CalcResult::Error {
-                error: Error::DIV,
-                origin: cell,
-                message: "Divide by 0".to_string(),
-            };
-        }
-        let result = value - divisor * (value / divisor).floor();
-        CalcResult::Number(result)
+        self.handle_arithmetic(&args[0], &args[1], cell, &modulo)
     }
 
     pub(crate) fn fn_quotient(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
@@ -724,68 +709,38 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_floor(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() != 2 {
-            return CalcResult::new_args_number_error(cell);
-        }
-        let value = match self.get_number(&args[0], cell) {
-            Ok(f) => f,
-            Err(s) => return s,
-        };
-        let significance = match self.get_number(&args[1], cell) {
-            Ok(f) => f,
-            Err(s) => return s,
-        };
-        if significance == 0.0 {
-            if value == 0.0 {
-                return CalcResult::Number(0.0);
-            }
-            return CalcResult::Error {
-                error: Error::DIV,
-                origin: cell,
-                message: "Divide by 0".to_string(),
-            };
-        }
-        if significance < 0.0 && value > 0.0 {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "Significance must be positive when value is positive".to_string(),
-            };
-        }
-
-        // Apply Excel precision to the ratio to handle floating-point rounding errors
-        let ratio = to_excel_precision(value / significance, EXCEL_PRECISION);
-        let result = f64::floor(ratio) * significance;
-        CalcResult::Number(result)
+        self.round_to_significance(args, cell, &floor)
     }
 
     pub(crate) fn fn_ceiling(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.round_to_significance(args, cell, &ceiling)
+    }
+
+    // CEILING and FLOOR (number, significance)
+    // If the number or the significance are arrays it works element by element.
+    fn round_to_significance(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        round: &dyn Fn(f64, f64) -> Result<f64, Error>,
+    ) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let value = match self.get_number(&args[0], cell) {
-            Ok(f) => f,
-            Err(s) => return s,
-        };
-        let significance = match self.get_number(&args[1], cell) {
-            Ok(f) => f,
-            Err(s) => return s,
-        };
-        if significance == 0.0 {
-            // This behaviour is different from FLOOR where division by zero returns an error
-            return CalcResult::Number(0.0);
+        let value = self.get_number_or_array(&args[0], cell);
+        let significance = self.get_number_or_array(&args[1], cell);
+        if let (Ok(NumberOrArray::Number(value)), Ok(NumberOrArray::Number(significance))) =
+            (&value, &significance)
+        {
+            if round(*value, *significance) == Err(Error::NUM) {
+                return CalcResult::Error {
+                    error: Error::NUM,
+                    origin: cell,
+                    message: "Significance must be positive when value is positive".to_string(),
+                };
+            }
         }
-        if significance < 0.0 && value > 0.0 {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "Significance must be positive when value is positive".to_string(),
-            };
-        }
-        // Apply Excel precision fix
-        let ratio = to_excel_precision(value / significance, EXCEL_PRECISION);
-        let result = f64::ceil(ratio) * significance;
-        CalcResult::Number(result)
+        self.arithmetic_on_values(value, significance, cell, round)
     }
 
     /// ECMA.CEILING(number, significance) — the OpenFormula/ECMA-376 name for
@@ -1001,29 +956,26 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    // TRUNC(number, [num_digits])
+    // If the number or the digits are arrays it works element by element.
     pub(crate) fn fn_trunc(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(1..=2).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
         }
-        let value = match self.get_number(&args[0], cell) {
-            Ok(f) => to_precision(f, 15),
-            Err(s) => return s,
+        let value = self.get_number_or_array(&args[0], cell);
+        let digits = match args.get(1) {
+            Some(node) => self.get_number_or_array(node, cell),
+            None => Ok(NumberOrArray::Number(0.0)),
         };
-        let num_digits = if args.len() == 2 {
-            match self.get_number(&args[1], cell) {
-                Ok(f) => {
-                    if f > 0.0 {
-                        f.floor()
-                    } else {
-                        f.ceil()
-                    }
-                }
-                Err(s) => return s,
-            }
-        } else {
-            0.0
-        };
-        round_result(value, num_digits, Rounding::TowardZero, cell)
+        // Rounding toward zero always gives a finite number
+        self.arithmetic_on_values(value, digits, cell, &|value, digits| {
+            round_to_digits(
+                to_precision(value, 15),
+                digits.trunc(),
+                Rounding::TowardZero,
+            )
+            .ok_or(Error::NUM)
+        })
     }
 
     single_number_fn!(fn_log10, |f| if f <= 0.0 {
@@ -1321,6 +1273,45 @@ impl<'a> Model<'a> {
     }
 }
 
+/// MOD: the result has the sign of the divisor.
+fn modulo(value: f64, divisor: f64) -> Result<f64, Error> {
+    if divisor == 0.0 {
+        return Err(Error::DIV);
+    }
+    Ok(value - divisor * (value / divisor).floor())
+}
+
+/// FLOOR: `value` rounded down to a multiple of `significance`.
+fn floor(value: f64, significance: f64) -> Result<f64, Error> {
+    if significance == 0.0 {
+        return if value == 0.0 {
+            Ok(0.0)
+        } else {
+            Err(Error::DIV)
+        };
+    }
+    if significance < 0.0 && value > 0.0 {
+        return Err(Error::NUM);
+    }
+    // Apply Excel precision to the ratio to handle floating-point rounding errors
+    let ratio = to_excel_precision(value / significance, EXCEL_PRECISION);
+    Ok(ratio.floor() * significance)
+}
+
+/// CEILING: `value` rounded up to a multiple of `significance`.
+fn ceiling(value: f64, significance: f64) -> Result<f64, Error> {
+    if significance == 0.0 {
+        // This behaviour is different from FLOOR where division by zero returns an error
+        return Ok(0.0);
+    }
+    if significance < 0.0 && value > 0.0 {
+        return Err(Error::NUM);
+    }
+    // Apply Excel precision to the ratio to handle floating-point rounding errors
+    let ratio = to_excel_precision(value / significance, EXCEL_PRECISION);
+    Ok(ratio.ceil() * significance)
+}
+
 /// How ROUND, ROUNDUP, ROUNDDOWN and TRUNC round.
 #[derive(Clone, Copy)]
 enum Rounding {
@@ -1361,15 +1352,4 @@ fn round_to_digits(value: f64, digits: f64, mode: Rounding) -> Option<f64> {
     };
     let result = rounded / scale;
     result.is_finite().then_some(result)
-}
-
-fn round_result(value: f64, digits: f64, mode: Rounding, cell: CellReferenceIndex) -> CalcResult {
-    match round_to_digits(value, digits, mode) {
-        Some(v) => CalcResult::Number(v),
-        None => CalcResult::Error {
-            error: Error::NUM,
-            origin: cell,
-            message: "Result is too large".to_string(),
-        },
-    }
 }
