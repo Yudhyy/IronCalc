@@ -723,11 +723,13 @@ impl<'a> Model<'a> {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let value = match self.get_number_no_bools(&args[0], cell) {
+        let value = self.evaluate_no_ranges(&args[0], cell);
+        let value = match self.cast_to_number_no_bools(value, cell) {
             Ok(f) => f,
             Err(s) => return s,
         };
-        let divisor = match self.get_number_no_bools(&args[1], cell) {
+        let divisor = self.evaluate_no_ranges(&args[1], cell);
+        let divisor = match self.cast_to_number_no_bools(divisor, cell) {
             Ok(f) => f,
             Err(s) => return s,
         };
@@ -977,9 +979,9 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
 
-        let value = self.evaluate_node_in_context(&args[0], cell);
+        let value = self.evaluate_no_ranges(&args[0], cell);
 
-        let multiple = self.evaluate_node_in_context(&args[1], cell);
+        let multiple = self.evaluate_no_ranges(&args[1], cell);
 
         // if either is empty => #N/A
         if matches!(value, CalcResult::EmptyArg) || matches!(multiple, CalcResult::EmptyArg) {

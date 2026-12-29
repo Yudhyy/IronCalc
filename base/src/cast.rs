@@ -427,6 +427,30 @@ impl<'a> Model<'a> {
         cell: CellReferenceIndex,
     ) -> Result<f64, CalcResult> {
         let result = self.evaluate_node_in_context(node, cell);
+        self.cast_to_number_no_bools(result, cell)
+    }
+
+    /// Evaluates an argument of a function that doesn't take ranges, like MROUND
+    /// or QUOTIENT: a range of more than one cell is `#VALUE!`, it is not
+    /// intersected with the row or column of `cell`.
+    pub(crate) fn evaluate_no_ranges(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        match self.evaluate_node_in_context(node, cell) {
+            CalcResult::Range { left, right } if left != right => {
+                CalcResult::new_error(Error::VALUE, cell, "Expecting a single cell".to_string())
+            }
+            result => result,
+        }
+    }
+
+    pub(crate) fn cast_to_number_no_bools(
+        &mut self,
+        result: CalcResult,
+        cell: CellReferenceIndex,
+    ) -> Result<f64, CalcResult> {
         let result = self.dereference(result, cell);
         if matches!(result, CalcResult::Boolean(_)) {
             return Err(CalcResult::new_error(

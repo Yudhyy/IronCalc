@@ -51,6 +51,9 @@ fn simple_test() {
         ("ISNUMBER(A1:A3)", "ISNUMBER(@A1:A3)"),
         // Functions are evaluated element by element over array constants
         ("SUM(ABS({-1,-2}))", "SUM(ABS({-1,-2}))"),
+        // They don't take ranges: nothing to intersect
+        ("SUM(MROUND(A1:A3,2))", "SUM(MROUND(A1:A3,2))"),
+        ("QUOTIENT(A1:A3,2)", "QUOTIENT(A1:A3,2)"),
         (
             "SUM(--ISERROR(CHAR({65,0,256,66})))",
             "SUM(--ISERROR(CHAR({65,0,256,66})))",

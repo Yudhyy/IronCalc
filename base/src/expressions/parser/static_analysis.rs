@@ -488,6 +488,18 @@ fn scalar_arguments(args: &[Node]) -> StaticResult {
     StaticResult::Array(n, m)
 }
 
+// A function that is a single `#VALUE!` if one of its arguments is a range
+fn no_range_arguments(args: &[Node]) -> StaticResult {
+    let has_range = args
+        .iter()
+        .any(|arg| matches!(run_static_analysis_on_node(arg), StaticResult::Range(_, _)));
+    if has_range {
+        StaticResult::Scalar
+    } else {
+        scalar_arguments(args)
+    }
+}
+
 // We only care if the function can return a range or not
 fn not_implemented(_args: &[Node]) -> StaticResult {
     StaticResult::Scalar
@@ -646,6 +658,15 @@ fn args_signature_scalars(
 ) -> Vec<Signature> {
     if arg_count >= required_count && arg_count <= required_count + optional_count {
         vec![Signature::Scalar; arg_count]
+    } else {
+        vec![Signature::Error; arg_count]
+    }
+}
+
+// The arguments are single values, but a range is an error and not intersected
+fn args_signature_no_ranges(arg_count: usize, required_count: usize) -> Vec<Signature> {
+    if arg_count == required_count {
+        vec![Signature::Vector; arg_count]
     } else {
         vec![Signature::Error; arg_count]
     }
@@ -1485,8 +1506,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::FloorPrecise => args_signature_scalars(arg_count, 1, 1),
         Function::IsoCeiling => args_signature_scalars(arg_count, 1, 1),
         Function::Mod => args_signature_scalars(arg_count, 2, 0),
-        Function::Quotient => args_signature_scalars(arg_count, 2, 0),
-        Function::Mround => args_signature_scalars(arg_count, 2, 0),
+        Function::Quotient | Function::Mround => args_signature_no_ranges(arg_count, 2),
         Function::Trunc => args_signature_scalars(arg_count, 1, 1),
         Function::Gcd => vec![Signature::Vector; arg_count],
         Function::Lcm => vec![Signature::Vector; arg_count],
@@ -2152,8 +2172,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::FloorPrecise => scalar_arguments(args),
         Function::IsoCeiling => scalar_arguments(args),
         Function::Mod => scalar_arguments(args),
-        Function::Quotient => scalar_arguments(args),
-        Function::Mround => scalar_arguments(args),
+        Function::Quotient | Function::Mround => no_range_arguments(args),
         Function::Trunc => scalar_arguments(args),
         Function::Gcd => StaticResult::Scalar,
         Function::Lcm => StaticResult::Scalar,
