@@ -170,6 +170,37 @@ fn fn_npv_rate_minus_one() {
     assert_eq!(model._get_text("A12"), *"$6.00");
 }
 
+// An array gives one cash flow per number, row by row. Like in a range, text
+// and booleans are not cash flows and take no period.
+#[test]
+fn fn_npv_array_arguments() {
+    let mut model = new_empty_model();
+    for (row, value) in ["1", "2", "3"].iter().enumerate() {
+        model._set(&format!("D{}", row + 1), value);
+        model._set(&format!("E{}", row + 1), &format!("{value}0"));
+    }
+    model._set("A1", "=NPV(1,{4,8})");
+    model._set("A2", "=NPV(1,{4;8})");
+    model._set("A3", "=NPV(1,{4,8;16,32})");
+    model._set("A4", "=NPV(1,4,{8,16})");
+    model._set("A5", "=NPV(1,{TRUE,\"a\",4,FALSE,8})");
+    model._set("A6", "=NPV(1,{4,#N/A,8})");
+    model._set("A7", "=NPV(1,D1:D3*0)");
+    model._set("A8", "=NPV(-1,{4,8})");
+    model._set("A9", "=NPV(0.1,D1:D3*E1:E3)");
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), *"$4.00");
+    assert_eq!(model._get_text("A2"), *"$4.00");
+    assert_eq!(model._get_text("A3"), *"$8.00");
+    assert_eq!(model._get_text("A4"), *"$6.00");
+    assert_eq!(model._get_text("A5"), *"$4.00");
+    assert_eq!(model._get_text("A6"), *"#N/A");
+    assert_eq!(model._get_text("A7"), *"$0.00");
+    assert_eq!(model._get_text("A8"), *"#DIV/0!");
+    assert_eq!(model._get_text("A9"), *"$109.77");
+}
+
 #[test]
 fn fn_mirr() {
     let mut model = new_empty_model();

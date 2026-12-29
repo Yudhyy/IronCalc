@@ -880,6 +880,23 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
+                CalcResult::Array(array) => {
+                    for value in array.into_iter().flatten() {
+                        match value {
+                            ArrayNode::Number(value) => values.push(value),
+                            ArrayNode::Error(error) => {
+                                return CalcResult::new_error(
+                                    error,
+                                    cell,
+                                    "Error in array".to_string(),
+                                );
+                            }
+                            ArrayNode::Boolean(_) | ArrayNode::String(_) | ArrayNode::Empty => {
+                                // Like in a range: not a cash flow, no period
+                            }
+                        }
+                    }
+                }
                 error @ CalcResult::Error { .. } => return error,
                 _ => {
                     // We ignore booleans and strings
