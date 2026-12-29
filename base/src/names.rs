@@ -395,6 +395,8 @@ impl<'a> Model<'a> {
     /// active language/locale for display.
     pub fn get_defined_name_list(&self) -> Vec<DefinedNameEntry> {
         let context = self.defined_name_context();
+        // One parser for all the names: creating it copies every name
+        let mut parser = self.english_parser();
         let sheet_ids: Vec<u32> = self
             .workbook
             .worksheets
@@ -409,7 +411,8 @@ impl<'a> Model<'a> {
                     .sheet_id
                     .and_then(|sheet_id| sheet_ids.iter().position(|&id| id == sheet_id))
                     .map(|pos| pos as u32);
-                let formula = self.internal_formula_to_display(&dn.formula, &context);
+                let formula =
+                    self.internal_body_to_display_with(&mut parser, &dn.formula, &context, &[]);
                 DefinedNameEntry {
                     name: dn.name.clone(),
                     scope,

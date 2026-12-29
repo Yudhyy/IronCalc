@@ -2,6 +2,7 @@
 
 use crate::model::DefinedNameEntry;
 use crate::test::user_model::util::new_empty_user_model;
+use crate::types::DefinedName;
 
 #[test]
 fn create_defined_name() {
@@ -1043,4 +1044,45 @@ fn defined_name_comment_survives_cut_paste_rename_and_duplicate() {
         hidden: true,
         comment: "Local rate".to_string()
     }));
+}
+
+#[test]
+fn list_translates_every_name_on_its_own() {
+    // The names share a parser: one that does not parse must not change the
+    // ones after it
+    let mut model = new_empty_user_model();
+    model
+        .new_defined_name(DefinedNameEntry::new("Total", "SUM(Sheet1!$A$1:$A$3,1)"))
+        .unwrap();
+    for (name, formula) in [
+        ("Broken", "SUM(Sheet1!$A$1,"),
+        ("Empty", ""),
+        ("Double", "=Total*2"),
+        ("Positive", "IF(Sheet1!$A$1>0,TRUE,FALSE)"),
+    ] {
+        model.model.workbook.defined_names.push(DefinedName {
+            name: name.to_string(),
+            formula: formula.to_string(),
+            sheet_id: None,
+            hidden: false,
+            comment: String::new(),
+        });
+    }
+    model.set_language("es").unwrap();
+
+    let formulas: Vec<String> = model
+        .get_defined_name_list()
+        .into_iter()
+        .map(|entry| entry.formula)
+        .collect();
+    assert_eq!(
+        formulas,
+        [
+            "SUMA(Sheet1!$A$1:$A$3,1)",
+            "SUM(Sheet1!$A$1,",
+            "",
+            "=Total*2",
+            "SI(Sheet1!$A$1>0,VERDADERO,FALSO)",
+        ]
+    );
 }

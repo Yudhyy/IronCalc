@@ -886,23 +886,36 @@ impl<'a> Model<'a> {
         context: &CellReferenceRC,
         bound: &[String],
     ) -> String {
+        self.internal_body_to_display_with(&mut self.english_parser(), formula, context, bound)
+    }
+
+    /// A parser for the formulas that are stored in English. It takes a copy
+    /// of every name in the workbook: to translate many formulas create it once
+    /// and use [`Model::internal_body_to_display_with`].
+    pub(crate) fn english_parser(&self) -> Parser<'static> {
+        let worksheet_names = self.workbook.get_worksheet_names();
+        let defined_names = self.workbook.get_defined_names_with_scope();
+        let mut parser =
+            new_parser_english(worksheet_names, defined_names, self.workbook.tables.clone());
+        parser.set_named_functions(self.workbook.get_named_functions_with_scope());
+        parser
+    }
+
+    /// [`Model::internal_body_to_display`] with a `parser` made by
+    /// [`Model::english_parser`]
+    pub(crate) fn internal_body_to_display_with(
+        &self,
+        parser: &mut Parser<'_>,
+        formula: &str,
+        context: &CellReferenceRC,
+        bound: &[String],
+    ) -> String {
         let trimmed = formula.trim();
         let had_equals = trimmed.starts_with('=');
         let body = trimmed.strip_prefix('=').unwrap_or(trimmed);
         if body.is_empty() {
             return formula.to_string();
         }
-        // Stored formulas are in English, so parse with an English parser.
-        let worksheet_names = self
-            .workbook
-            .worksheets
-            .iter()
-            .map(|s| s.get_name())
-            .collect();
-        let defined_names = self.workbook.get_defined_names_with_scope();
-        let mut parser =
-            new_parser_english(worksheet_names, defined_names, self.workbook.tables.clone());
-        parser.set_named_functions(self.workbook.get_named_functions_with_scope());
         let node = parser.parse_with_bound_names(body, context, bound);
         if let Node::ParseErrorKind(_) = node {
             return formula.to_string();
