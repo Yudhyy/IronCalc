@@ -1,6 +1,6 @@
 [package]
 name = "ironcalc_base"
-version = "0.9.1+xacel.0.2"
+version = "0.9.1+xacel.0.3"
 authors = ["Nicolás Hatcher <nicolas@theuniverse.today>"]
 edition = "2021"
 homepage = "https://www.ironcalc.com"
