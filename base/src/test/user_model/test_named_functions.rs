@@ -2,7 +2,7 @@
 
 use crate::model::{DefinedNameEntry, NamedFunctionEntry};
 use crate::test::user_model::util::new_empty_user_model;
-use crate::types::NamedFunctionParameter;
+use crate::types::{NamedFunction, NamedFunctionParameter};
 
 // The body as it is displayed: normalized
 fn profit() -> NamedFunctionEntry {
@@ -422,4 +422,46 @@ fn builtin_in_english_undo_redo() {
     model.undo().unwrap();
     assert_eq!(model.get_named_function_list()[0].name, "_xludf.NOW");
     assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "8");
+}
+
+#[test]
+fn list_translates_every_function_on_its_own() {
+    // The functions share a parser: neither a body that does not parse nor the
+    // parameters of a function must change the ones after it
+    let mut model = new_empty_user_model();
+    model.new_sheet().unwrap();
+    model
+        .new_defined_name(DefinedNameEntry::new("Rate", "Sheet1!$A$1"))
+        .unwrap();
+    for (name, scope, parameter, formula) in [
+        ("First", None, "rate", "IF(rate>0,1,2)"),
+        ("Broken", None, "x", "SUM(x,"),
+        ("Local", Some(1), "x", "SUM(x,Rate)"),
+        ("Last", None, "y", "First(y)+IF(y,TRUE,FALSE)"),
+    ] {
+        let sheet_id = scope.map(|s: usize| model.model.workbook.worksheets[s].sheet_id);
+        model.model.workbook.named_functions.push(NamedFunction {
+            name: name.to_string(),
+            sheet_id,
+            hidden: false,
+            description: String::new(),
+            parameters: vec![NamedFunctionParameter::new(parameter)],
+            formula: formula.to_string(),
+        });
+    }
+    model.set_language("es").unwrap();
+
+    let functions: Vec<(String, Option<u32>, String)> = model
+        .get_named_function_list()
+        .into_iter()
+        .map(|entry| (entry.name, entry.scope, entry.formula))
+        .collect();
+    let expected = [
+        ("First", None, "SI(rate>0,1,2)"),
+        ("Broken", None, "SUM(x,"),
+        ("Local", Some(1), "SUMA(x,Rate)"),
+        ("Last", None, "First(y)+SI(y,VERDADERO,FALSO)"),
+    ]
+    .map(|(name, scope, formula)| (name.to_string(), scope, formula.to_string()));
+    assert_eq!(functions, expected);
 }

@@ -2252,7 +2252,7 @@ impl<'a> UserModel<'a> {
         self.model.new_defined_name(entry)?;
         // A name defined as a LAMBDA is stored as a named function
         if let Ok(function) = self.model.get_named_function(&name, scope) {
-            let function = Box::new(self.model.named_function_entry(function, false));
+            let function = Box::new(self.model.named_function_entry(function));
             self.push_diff_list(vec![Diff::CreateNamedFunction { function }]);
             self.evaluate_if_not_paused();
             return Ok(());
@@ -2286,7 +2286,7 @@ impl<'a> UserModel<'a> {
         let scope = entry.scope;
         self.model.new_named_function(entry)?;
         let function = self.model.get_named_function(&name, scope)?;
-        let function = Box::new(self.model.named_function_entry(function, false));
+        let function = Box::new(self.model.named_function_entry(function));
         self.push_diff_list(vec![Diff::CreateNamedFunction { function }]);
         self.evaluate_if_not_paused();
         Ok(())
@@ -2295,7 +2295,7 @@ impl<'a> UserModel<'a> {
     /// Deletes an existing named function
     pub fn delete_named_function(&mut self, name: &str, scope: Option<u32>) -> Result<(), String> {
         let function = self.model.get_named_function(name, scope)?;
-        let function = Box::new(self.model.named_function_entry(function, false));
+        let function = Box::new(self.model.named_function_entry(function));
         self.push_diff_list(vec![Diff::DeleteNamedFunction { function }]);
         self.model.delete_named_function(name, scope)?;
         self.evaluate_if_not_paused();
@@ -2314,14 +2314,14 @@ impl<'a> UserModel<'a> {
         // undo/redo replays correctly regardless of the active language.
         let old = Box::new(
             self.model
-                .named_function_entry(self.model.get_named_function(name, scope)?, false),
+                .named_function_entry(self.model.get_named_function(name, scope)?),
         );
         let new_name = new.name.clone();
         let new_scope = new.scope;
         self.model.update_named_function(name, scope, new)?;
         let new = Box::new(
             self.model
-                .named_function_entry(self.model.get_named_function(&new_name, new_scope)?, false),
+                .named_function_entry(self.model.get_named_function(&new_name, new_scope)?),
         );
         self.push_diff_list(vec![Diff::UpdateNamedFunction { old, new }]);
         self.evaluate_if_not_paused();
@@ -2375,7 +2375,7 @@ impl<'a> UserModel<'a> {
         // A name updated to a LAMBDA is a named function from now on: the
         // defined name is gone and a function was created.
         if let Ok(function) = self.model.get_named_function(&new_name, new_scope) {
-            let function = Box::new(self.model.named_function_entry(function, false));
+            let function = Box::new(self.model.named_function_entry(function));
             self.push_diff_list(vec![
                 Diff::DeleteDefinedName {
                     name: name.to_string(),

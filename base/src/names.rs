@@ -429,10 +429,27 @@ impl<'a> Model<'a> {
     /// Bodies are stored internally in English; they are translated into the
     /// active language/locale for display.
     pub fn get_named_function_list(&self) -> Vec<NamedFunctionEntry> {
+        if self.workbook.named_functions.is_empty() {
+            return Vec::new();
+        }
+        // One parser for all the functions: creating it copies every name
+        let mut parser = self.english_parser();
         self.workbook
             .named_functions
             .iter()
-            .map(|function| self.named_function_entry(function, true))
+            .map(|function| {
+                let entry = self.named_function_entry(function);
+                NamedFunctionEntry {
+                    name: self.named_function_display_name(&function.name),
+                    formula: self.internal_body_to_display_with(
+                        &mut parser,
+                        &function.formula,
+                        &self.name_context(entry.scope),
+                        &parameter_names(&function.parameters),
+                    ),
+                    ..entry
+                }
+            })
             .collect()
     }
 
@@ -491,7 +508,7 @@ impl<'a> Model<'a> {
         current: Option<(&str, Option<u32>)>,
     ) -> Result<(), String> {
         // The body is already in the internal (English) form
-        let mut entry = self.named_function_entry(function, false);
+        let mut entry = self.named_function_entry(function);
         entry.name = typed_name.to_string();
         let check = self.check_named_function_entry(&entry, current, true);
         if let Some(error) = check.name {
@@ -544,36 +561,17 @@ impl<'a> Model<'a> {
         sheet_id.and_then(|id| self.get_sheet_index_by_sheet_id(id))
     }
 
-    /// A named function as seen by the API, with its name and its body in the
-    /// active language/locale if `localized`, in the internal (English) form
-    /// otherwise. See [`Model::named_function_display_name`].
-    pub(crate) fn named_function_entry(
-        &self,
-        function: &NamedFunction,
-        localized: bool,
-    ) -> NamedFunctionEntry {
-        let scope = self.scope_of(function.sheet_id);
-        let formula = if localized {
-            self.internal_body_to_display(
-                &function.formula,
-                &self.name_context(scope),
-                &parameter_names(&function.parameters),
-            )
-        } else {
-            function.formula.clone()
-        };
-        let name = if localized {
-            self.named_function_display_name(&function.name)
-        } else {
-            function.name.clone()
-        };
+    /// A named function as an entry, with its name and its body in the internal
+    /// (English) form. [`Model::get_named_function_list`] has them in the
+    /// active language/locale.
+    pub(crate) fn named_function_entry(&self, function: &NamedFunction) -> NamedFunctionEntry {
         NamedFunctionEntry {
-            name,
-            scope,
+            name: function.name.clone(),
+            scope: self.scope_of(function.sheet_id),
             hidden: function.hidden,
             description: function.description.clone(),
             parameters: function.parameters.clone(),
-            formula,
+            formula: function.formula.clone(),
         }
     }
 

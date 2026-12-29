@@ -875,18 +875,7 @@ impl<'a> Model<'a> {
         formula: &str,
         context: &CellReferenceRC,
     ) -> String {
-        self.internal_body_to_display(formula, context, &[])
-    }
-
-    /// [`Model::internal_formula_to_display`] for the body of a named
-    /// function whose parameters are `bound`
-    pub(crate) fn internal_body_to_display(
-        &self,
-        formula: &str,
-        context: &CellReferenceRC,
-        bound: &[String],
-    ) -> String {
-        self.internal_body_to_display_with(&mut self.english_parser(), formula, context, bound)
+        self.internal_body_to_display_with(&mut self.english_parser(), formula, context, &[])
     }
 
     /// A parser for the formulas that are stored in English. It takes a copy
@@ -901,7 +890,8 @@ impl<'a> Model<'a> {
         parser
     }
 
-    /// [`Model::internal_body_to_display`] with a `parser` made by
+    /// [`Model::internal_formula_to_display`] for the body of a named function
+    /// whose parameters are `bound`, with a `parser` made by
     /// [`Model::english_parser`]
     pub(crate) fn internal_body_to_display_with(
         &self,
