@@ -1018,7 +1018,8 @@ pub struct CellXfs {
 pub struct CellStyles {
     pub name: String,
     pub xf_id: i32,
-    pub builtin_id: i32,
+    /// Id of the built-in style (0 is "Normal"). `None` for custom styles.
+    pub builtin_id: Option<i32>,
 }
 
 impl Default for CellStyles {
@@ -1026,7 +1027,7 @@ impl Default for CellStyles {
         CellStyles {
             name: "normal".to_string(),
             xf_id: 0,
-            builtin_id: 0,
+            builtin_id: Some(0),
         }
     }
 }

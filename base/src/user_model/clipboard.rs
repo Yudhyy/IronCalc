@@ -36,6 +36,10 @@ pub struct ClipboardCell {
     // payloads without the field deserializable)
     #[serde(default)]
     link: Option<Link>,
+    // the named style the cell is based on (an empty or unknown name stands
+    // for the default one)
+    #[serde(default)]
+    named_style: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -162,6 +166,7 @@ impl<'a> UserModel<'a> {
                         ),
                     };
                 let link = self.model.get_cell_link(sheet, row, column)?;
+                let named_style = self.model.get_cell_named_style(sheet, row, column)?;
                 data_row.insert(
                     column,
                     ClipboardCell {
@@ -169,6 +174,7 @@ impl<'a> UserModel<'a> {
                         is_spill,
                         style,
                         link,
+                        named_style,
                     },
                 );
                 text_row.push(text);
@@ -280,6 +286,7 @@ impl<'a> UserModel<'a> {
                         old_style,
                         None,
                         value.style.clone(),
+                        &value.named_style,
                     ));
                     seen_cells.insert((target_row, target_column));
                     continue;
@@ -325,6 +332,7 @@ impl<'a> UserModel<'a> {
                     old_style.clone(),
                     Some(new_value.clone()),
                     value.style.clone(),
+                    &value.named_style,
                 ));
                 seen_cells.insert((target_row, target_column));
             }
@@ -334,7 +342,9 @@ impl<'a> UserModel<'a> {
         // clear the whole area (this resets array formulas)
         self.model.range_clear_contents(target_area)?;
         // set the new values and styles
-        for (target_row, target_column, old_value, old_style, new_value, style) in changes {
+        for (target_row, target_column, old_value, old_style, new_value, style, named_style) in
+            changes
+        {
             if let Some(ref v) = new_value {
                 self.model
                     .set_input(sheet, target_row, target_column, v.clone())?;
@@ -356,6 +366,13 @@ impl<'a> UserModel<'a> {
                 old_value: Box::new(old_style),
                 new_value: Box::new(style),
             });
+            self.set_cell_named_style(
+                sheet,
+                target_row,
+                target_column,
+                named_style,
+                &mut diff_list,
+            )?;
         }
         // Paste the links of the copied cells. This runs after the values are
         // set so that it also overrides any link auto-created by an URL value.
@@ -521,6 +538,8 @@ impl<'a> UserModel<'a> {
                         old_value: Box::new(old_style),
                         new_value: Box::new(default_style),
                     });
+                    // the cell goes back to the default named style
+                    self.set_cell_named_style(source_sheet, row, column, "", &mut diff_list)?;
                 }
             }
             // Update external formulas that reference cells in the moved area.

@@ -806,11 +806,14 @@ impl<'a> UserModel<'a> {
         // TODO: full rows/columns
         let mut old_value = Vec::new();
         let mut old_style = Vec::new();
+        let mut old_named_styles = Vec::new();
 
         for row in range.row..range.row + range.height {
             let mut data_row = Vec::new();
             let mut style_row = Vec::new();
             for column in range.column..range.column + range.width {
+                let named_style = self.model.get_cell_named_style(sheet, row, column)?;
+                old_named_styles.push((row, column, named_style));
                 let old_value = self
                     .model
                     .workbook
@@ -837,6 +840,9 @@ impl<'a> UserModel<'a> {
             old_style,
         }];
         diff_list.extend(link_diffs);
+        for (row, column, named_style) in old_named_styles {
+            self.push_named_style_diff(sheet, row, column, named_style, &mut diff_list)?;
+        }
 
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
@@ -922,6 +928,7 @@ impl<'a> UserModel<'a> {
 
         // Delete the formatting in all non empty cells
         for row in data_rows {
+            let old_named_style = self.model.get_cell_named_style(sheet, row, column)?;
             if let Some(old_style) = self.model.get_cell_style_or_none(sheet, row, column)? {
                 // We can always assume that style with style_index 0 exists and it is the default
                 self.model
@@ -949,9 +956,11 @@ impl<'a> UserModel<'a> {
                     });
                 }
             }
+            self.push_named_style_diff(sheet, row, column, old_named_style, diff_list)?;
         }
         // Delete the formatting in all cells with a row style
         for row in styled_rows {
+            let old_named_style = self.model.get_cell_named_style(sheet, row.r, column)?;
             if let Some(old_style) = self.model.get_cell_style_or_none(sheet, row.r, column)? {
                 // We can always assume that style with style_index 0 exists and it is the default
                 self.model
@@ -979,6 +988,7 @@ impl<'a> UserModel<'a> {
                     });
                 }
             }
+            self.push_named_style_diff(sheet, row.r, column, old_named_style, diff_list)?;
         }
         Ok(())
     }
@@ -1005,6 +1015,7 @@ impl<'a> UserModel<'a> {
             .sheet_data
             .columns_in_row(row);
         for column in columns {
+            let old_named_style = self.model.get_cell_named_style(sheet, row, column)?;
             if let Some(old_style) = self.model.get_cell_style_or_none(sheet, row, column)? {
                 // We can always assume that style with style_index 0 exists and it is the default
                 self.model
@@ -1032,6 +1043,7 @@ impl<'a> UserModel<'a> {
                     });
                 }
             }
+            self.push_named_style_diff(sheet, row, column, old_named_style, diff_list)?;
         }
         Ok(())
     }
@@ -1060,6 +1072,7 @@ impl<'a> UserModel<'a> {
         }
         for row in range.row..range.row + range.height {
             for column in range.column..range.column + range.width {
+                let old_named_style = self.model.get_cell_named_style(sheet, row, column)?;
                 if let Some(old_style) = self.model.get_cell_style_or_none(sheet, row, column)? {
                     // We can always assume that style with style_index 0 exists and it is the default
                     self.model
@@ -1087,6 +1100,7 @@ impl<'a> UserModel<'a> {
                         });
                     }
                 }
+                self.push_named_style_diff(sheet, row, column, old_named_style, &mut diff_list)?;
             }
         }
         self.push_diff_list(diff_list);
@@ -1606,24 +1620,41 @@ impl<'a> UserModel<'a> {
         self.model.set_frozen_columns(sheet, frozen_columns)
     }
 
-    /// Paste `styles` in the selected area
-    pub fn on_paste_styles(&mut self, styles: &[Vec<Style>]) -> Result<(), String> {
-        let styles_height = styles.len() as i32;
-        let styles_width = styles[0].len() as i32;
+    /// Paints the selected area with the format of the cells in `source`, as
+    /// a format painter does: each cell gets the style of the cell it copies
+    /// and is based on the same named style.
+    ///
+    /// If the selected area is larger than `source`, the format is repeated;
+    /// if it is smaller, the whole of `source` is painted.
+    pub fn paint_format(&mut self, source: &Area) -> Result<(), String> {
+        if source.width < 1 || source.height < 1 {
+            return Err("The source area is empty".to_string());
+        }
+        // Read the source first: it might overlap the area we paint
+        let mut formats = Vec::new();
+        for row in source.row..source.row + source.height {
+            let mut format_row = Vec::new();
+            for column in source.column..source.column + source.width {
+                format_row.push((
+                    self.model.get_style_for_cell(source.sheet, row, column)?,
+                    self.model.get_cell_named_style(source.sheet, row, column)?,
+                ));
+            }
+            formats.push(format_row);
+        }
         let sheet = self.view.sheet;
         let range = self.sheet_view(sheet)?.range;
 
-        // If the pasted area is smaller than the selected area we increase it
         let [row_start, column_start, row_end, column_end] = range;
-        let last_row = row_end.max(row_start + styles_height - 1);
-        let last_column = column_end.max(column_start + styles_width - 1);
+        let last_row = row_end.max(row_start + source.height - 1);
+        let last_column = column_end.max(column_start + source.width - 1);
 
         let mut diff_list = Vec::new();
         for row in row_start..=last_row {
             for column in column_start..=last_column {
-                let row_index = ((row - row_start) % styles_height) as usize;
-                let column_index = ((column - column_start) % styles_width) as usize;
-                let style = &styles[row_index][column_index];
+                let row_index = ((row - row_start) % source.height) as usize;
+                let column_index = ((column - column_start) % source.width) as usize;
+                let (style, named_style) = &formats[row_index][column_index];
                 let old_value = self.model.get_cell_style_or_none(sheet, row, column)?;
                 self.model.set_cell_style(sheet, row, column, style)?;
                 diff_list.push(Diff::SetCellStyle {
@@ -1633,11 +1664,12 @@ impl<'a> UserModel<'a> {
                     old_value: Box::new(old_value),
                     new_value: Box::new(style.clone()),
                 });
+                self.set_cell_named_style(sheet, row, column, named_style, &mut diff_list)?;
             }
         }
         self.push_diff_list(diff_list);
 
-        // select the pasted range
+        // select the painted range
         let view = self.sheet_view_mut(sheet)?;
         view.range = [row_start, column_start, last_row, last_column];
         view.focus_row = last_row;
