@@ -1,6 +1,6 @@
 [project]
 name = "ironcalc"
-version = "0.10.0"
+version = "0.10.0+xacel.0.1"
 description = "Create, edit and evaluate Excel spreadsheets"
 requires-python = ">=3.10"
 keywords = [

@@ -1,6 +1,6 @@
 [package]
 name = "pyroncalc"
-version = "0.10.0"
+version = "0.10.0+xacel.0.1"
 edition = "2021"
 
 
