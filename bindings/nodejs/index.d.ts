@@ -535,6 +535,15 @@ export interface IronCalcTheme {
   /** Followed-hyperlink color. */
   fol_hlink: string;
 }
+
+/**
+ * Which binding artifact the generated loader actually loaded: `'native'` for
+ * a native addon, otherwise the `platformArchABI` of the WASI flavor. Every
+ * flavor napi-rs can build is listed, because `NAPI_RS_NATIVE_LIBRARY_PATH`
+ * can point the loader at a WASI artifact this package does not build itself.
+ */
+export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
+
 /**
  * A workbook model implementing the "raw" low level API. Nothing is
  * evaluated automatically: you need to call `evaluate` yourself. There is no
@@ -887,7 +896,10 @@ export declare class UserModel {
    * to the cell. The whole operation is a single undo step.
    */
   setCellLink(sheet: number, row: number, column: number, link: Link, label?: string | undefined | null): void
-  /** Removes the link attached to the cell. It is not an error if the cell has no link. */
+  /**
+   * Removes the link attached to the cell. It is not an error if the cell has no link.
+   * The link style (underline + theme hyperlink color) is removed too, in the same undo step.
+   */
   deleteCellLink(sheet: number, row: number, column: number): void
   /** Returns all the links in the worksheet sorted by (row, column). */
   getLinks(sheet: number): Array<CellLink>
@@ -1049,7 +1061,7 @@ export declare const enum CellType {
   LogicalValue = 4,
   ErrorValue = 16,
   Array = 64,
-  CompoundData = 128
+  CompoundData = 128,
 }
 
 /** Returns the column name ("A", "B", ..., "XFD") for a column number (1-indexed) */
